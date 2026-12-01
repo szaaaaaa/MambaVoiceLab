@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from scipy.signal import firwin, upfirdn
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,30 @@ def compute_rms_db(pcm_f32: np.ndarray) -> float:
     return round(max(-90.0, 20.0 * math.log10(rms)), 2)
 
 
+class _CaptureResampler:
+    """Causal polyphase FIR; keep input history at the same decimation phase across callbacks."""
+
+    def __init__(self, source_rate: int, target_rate: int) -> None:
+        common = math.gcd(source_rate, target_rate)
+        self.up, self.down = target_rate // common, source_rate // common
+        factor = max(self.up, self.down)
+        self.taps = (self.up * firwin(24 * factor + 1, 1.0 / factor, window=("kaiser", 7.5))).astype(np.float32)
+        self.history = np.empty(0, dtype=np.float32)
+        self.keep = math.ceil((self.taps.size - 1) / self.up)
+
+    def process(self, audio: np.ndarray) -> np.ndarray:
+        def output_count(samples: int) -> int:
+            return (samples * self.up + self.down - 1) // self.down
+
+        combined = np.concatenate((self.history, audio))
+        result = upfirdn(self.taps, combined, up=self.up, down=self.down)
+        output = result[output_count(self.history.size):output_count(combined.size)]
+        # Discard whole decimation periods only; the next block starts at the same phase.
+        discard = max(0, (combined.size - self.keep) // self.down) * self.down
+        self.history = combined[discard:]
+        return output
+
+
 class LocalAudioDaemon:
     """Thread-safe local audio capture & playback controller with sample-accurate cursor."""
 
@@ -99,6 +124,7 @@ class LocalAudioDaemon:
         self.output_sample_rate = output_sample_rate
         self.frame_samples = int(input_sample_rate * frame_ms / 1000)
         self.aec_enabled = aec_enabled
+        self.headphones = False
         self.headless = headless
 
         self._lock = threading.Lock()
@@ -125,6 +151,10 @@ class LocalAudioDaemon:
         return self._capture_active
 
     @property
+    def aec_active(self) -> bool:
+        return self.aec_enabled and not self.headphones
+
+    @property
     def last_levels(self) -> tuple[float, float]:
         with self._lock:
             return self._last_mic_rms_db, self._last_spk_rms_db
@@ -147,24 +177,30 @@ class LocalAudioDaemon:
             import sounddevice as sd  # type: ignore[import-untyped]
 
             def _make_cb(capture_sr: int) -> Callable[..., None]:
+                resampler = _CaptureResampler(capture_sr, self.input_sample_rate) if capture_sr != self.input_sample_rate else None
+                pending = np.empty(0, dtype=np.float32)
+
                 def _in_cb(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
-                    if not self._capture_active or self._on_frame is None:
+                    nonlocal pending
+                    on_frame = self._on_frame
+                    if not self._capture_active or on_frame is None or not indata.size:
                         return
                     mono = np.asarray(indata[:, 0], dtype=np.float32)
-                    if capture_sr != self.input_sample_rate and mono.size > 0:
-                        target_len = max(
-                            1, int(round(mono.size * self.input_sample_rate / capture_sr))
-                        )
-                        xp = np.linspace(0.0, 1.0, mono.size, dtype=np.float32)
-                        x_new = np.linspace(0.0, 1.0, target_len, dtype=np.float32)
-                        mono = np.interp(x_new, xp, mono).astype(np.float32)
-                    processed = self._apply_aec_attenuation(mono)
-                    rms_db = compute_rms_db(processed)
-                    with self._lock:
-                        self._last_mic_rms_db = rms_db
-                    pcm16 = np.clip(processed * 32767.0, -32768, 32767).astype("<i2")
+                    if resampler is not None:
+                        mono = resampler.process(mono)
+                    if pending.size:
+                        mono = np.concatenate((pending, mono))
+                    end = mono.size - mono.size % self.frame_samples
+                    pending = mono[end:].copy()
                     pts_ms = (time.perf_counter() - self._capture_t0) * 1000.0
-                    self._on_frame(pcm16, pts_ms, rms_db)
+                    for offset in range(0, end, self.frame_samples):
+                        processed = self._apply_aec_attenuation(mono[offset : offset + self.frame_samples])
+                        rms_db = compute_rms_db(processed)
+                        with self._lock:
+                            self._last_mic_rms_db = rms_db
+                        pcm16 = np.clip(processed * 32767.0, -32768, 32767).astype("<i2")
+                        frame_pts_ms = pts_ms - (mono.size - offset - self.frame_samples) * 1000 / self.input_sample_rate
+                        on_frame(pcm16, frame_pts_ms, rms_db)
 
                 return _in_cb
 
@@ -194,6 +230,10 @@ class LocalAudioDaemon:
                     callback=_make_cb(native_sr),
                 )
                 self._in_stream.start()
+            logger.info(
+                "Opened microphone at %.1f Hz (processing at %d Hz)",
+                self._in_stream.samplerate, self.input_sample_rate,
+            )
             return True
         except Exception as exc:
             self.stop_capture()
@@ -377,7 +417,7 @@ class LocalAudioDaemon:
     def _apply_aec_attenuation(self, mic_f32: np.ndarray) -> np.ndarray:
         # shortcut: energy-domain ducking gate using speaker reference RMS; upgrade to WebRTC AEC3
         # when open-air loud speaker playback causes residual echo bleed.
-        if not self.aec_enabled:
+        if not self.aec_active:
             return mic_f32
         with self._lock:
             spk_rms = self._last_spk_rms

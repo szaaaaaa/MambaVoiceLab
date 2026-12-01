@@ -42,6 +42,7 @@ class StreamingASRBackend(Protocol):
         *,
         is_speech: bool,
         extract_features: bool = True,
+        realtime: bool = False,
     ) -> ASRStepOutput: ...
 
     def finalize_utterance(self, session_id: str) -> ASRStepOutput: ...

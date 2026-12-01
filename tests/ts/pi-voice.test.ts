@@ -324,6 +324,55 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     expect(injected?.message?.content).toContain("用户未听到的剩余内容");
   });
 
+  it("keeps speaker-mode echo protection and accepts genuine overlapping speech in headphones", async () => {
+    const outcomes = [];
+    const repeated = "我想了解编码器的结构";
+    for (const [profile, text, duration, label] of [
+      ["headphones", repeated, 1050, "interruption"],
+      ["headphones", "嗯", 200, "backchannel"],
+      ["speakers", repeated, 1050, "noise"],
+      ["speakers", "换个话题，解释一下注意力机制", 1100, "interruption"],
+      ["speakers", "嗯", 200, "backchannel"],
+    ] as const) {
+      const transport = new FakeVoiceTransport();
+      const host = createMockPiHost();
+      const sessionId = "profile_test";
+      const ctrl = createPiVoiceExtension({ transport, sessionId, autoSpawnBackend: false })(host.api);
+      await ctrl.enable(host.ctx);
+      await ctrl.handleCommand(`playback ${profile}`, host.ctx);
+      ctrl.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+      ctrl.onMessageUpdate({
+        type: "message_update", message: {},
+        assistantMessageEvent: { type: "text_delta", delta: `刚才你问的是：${repeated}。我们可以从输入讲起。` },
+      }, host.ctx);
+      host.setIdle(false);
+      transport.emitIncoming("playback.cursor", sessionId, {
+        mode: "playing", played_char_index: 16, played_duration_ms: 900,
+        generation_id: "assistant", turn_id: "turn_0001",
+      });
+      transport.emitIncoming("vad.start", sessionId, {
+        vad_prob: 0.95, speech_start_pts_ms: 2000, preroll_included_ms: 300,
+      });
+      const start = performance.now();
+      transport.emitIncoming("asr.final", sessionId, {
+        text, audio_start_pts_ms: 2000, audio_end_pts_ms: 2000 + duration, compute_ms: 10,
+      });
+      const cancelled = transport.sent.some((e) => e.type === "generation.cancel");
+      const announced = transport.sent.findLast((e) => e.type === "session.init")?.payload as
+        (EventPayloadMap["session.init"] & { playback_profile?: string }) | undefined;
+      outcomes.push({ profile, label, cancelled, announced: announced?.playback_profile,
+        dispatchMs: cancelled ? performance.now() - start : null,
+        submitted: host.sentUserMessages.at(-1)?.content });
+      ctrl.shutdown();
+    }
+    if (process.env.VOICE_AGENT_REPLAY_REPORT === "1") {
+      console.log(`PROFILE_REPLAY ${JSON.stringify(outcomes)}`);
+    }
+    expect(outcomes.map((o) => o.cancelled)).toEqual([true, false, false, true, false]);
+    expect(outcomes.map((o) => o.announced)).toEqual(["headphones", "headphones", "speakers", "speakers", "speakers"]);
+    expect(outcomes[0]?.submitted).toBe(repeated);
+  });
+
   it("does not restart playback from later text in a stopped reply", async () => {
     const host = createMockPiHost();
     const transport = new FakeVoiceTransport();

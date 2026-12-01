@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -91,6 +92,10 @@ class StreamingVAD:
 class _SessionASRState:
     buffer: list[np.ndarray] = field(default_factory=list)
     accumulated_samples: int = 0
+    preroll: deque[np.ndarray] = field(default_factory=deque)
+    preroll_samples: int = 0
+    realtime_speech_samples: int = 0
+    last_realtime_decode_samples: int = 0
     speech_chunks: int = 0
     last_partial: str = ""
     step_count: int = 0
@@ -116,10 +121,12 @@ class NemotronStreamingASR:
         feature_source: FeatureSource = "asr_encoder",
         device: str | None = None,
         load_heavy_model: bool = False,
+        preroll_ms: int = 300,
     ) -> None:
         self.model_id = model_id
         self.chunk_size_ms = chunk_size_ms
         self.chunk_samples = int(16000 * chunk_size_ms / 1000)
+        self._preroll_samples = max(0, preroll_ms) * 16
         self.feature_dim = feature_dim
         self.feature_source: FeatureSource = feature_source
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -211,6 +218,32 @@ class NemotronStreamingASR:
             state = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
             self._nemo_model.load_state_dict(state, strict=False)
 
+    def begin_realtime_utterance(self, session_id: str) -> float:
+        """Move idle audio into the new Whisper utterance and report the actual pre-roll."""
+        state = self._sessions.get(session_id)
+        if state is None or not state.preroll_samples:
+            return 0.0
+        samples = state.preroll_samples
+        state.buffer.extend(state.preroll)
+        state.accumulated_samples += samples
+        state.preroll.clear()
+        state.preroll_samples = 0
+        return samples / 16
+
+    def _buffer_preroll(self, state: _SessionASRState, samples: np.ndarray) -> None:
+        if not self._preroll_samples:
+            return
+        audio = samples[-self._preroll_samples :].copy()
+        state.preroll.append(audio)
+        state.preroll_samples += int(audio.size)
+        while state.preroll_samples > self._preroll_samples:
+            excess = state.preroll_samples - self._preroll_samples
+            first = state.preroll.popleft()
+            discarded = min(int(first.size), excess)
+            if discarded < first.size:
+                state.preroll.appendleft(first[discarded:])
+            state.preroll_samples -= discarded
+
     def process_chunk(
         self,
         session_id: str,
@@ -218,12 +251,17 @@ class NemotronStreamingASR:
         *,
         is_speech: bool,
         extract_features: bool = True,
+        realtime: bool = False,
     ) -> ASRStepOutput:
         t0 = time.perf_counter()
         state = self._sessions.setdefault(session_id, _SessionASRState())
         samples = np.asarray(pcm_16k, dtype=np.int16).reshape(-1)
+        realtime_whisper = realtime and self._hf_asr_model is not None
 
-        if samples.size > 0:
+        if realtime_whisper and not is_speech:
+            if samples.size:
+                self._buffer_preroll(state, samples)
+        elif samples.size > 0:
             state.buffer.append(samples)
             state.accumulated_samples += int(samples.size)
             # Cap rolling audio buffer per session to 30 seconds to prevent memory bloat.
@@ -234,6 +272,7 @@ class NemotronStreamingASR:
 
         if is_speech:
             state.speech_chunks += 1
+            state.realtime_speech_samples += int(samples.size) if realtime_whisper else 0
 
         partial = state.last_partial
         if self._nemo_model is not None and state.accumulated_samples >= self.chunk_samples:
@@ -241,10 +280,13 @@ class NemotronStreamingASR:
         elif (
             self._hf_asr_model is not None
             and is_speech
-            and state.accumulated_samples >= 16000 // 2
-            and state.speech_chunks % 4 == 0
+            and (
+                state.realtime_speech_samples - state.last_realtime_decode_samples >= 16 * 320
+                if realtime_whisper else state.accumulated_samples >= 8000 and state.speech_chunks % 4 == 0
+            )
         ):
             partial = self._run_hf_whisper_step(state, extract_features=extract_features)
+            state.last_realtime_decode_samples = state.realtime_speech_samples
 
         taps: torch.Tensor | None = None
         active_source: FeatureSource = self.feature_source
@@ -287,6 +329,8 @@ class NemotronStreamingASR:
             state.buffer.clear()
             state.accumulated_samples = 0
             state.speech_chunks = 0
+            state.realtime_speech_samples = 0
+            state.last_realtime_decode_samples = 0
             state.last_partial = ""
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return ASRStepOutput(
