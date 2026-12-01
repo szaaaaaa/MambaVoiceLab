@@ -16,6 +16,24 @@ from inference.model_hub import resolve_local_hf_snapshot, should_load_heavy_mod
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_ZH_SIMPLIFIED_PROMPT = "以下是普通话的简体中文句子。"
+
+
+def normalize_asr_text(text: str, *, language: str | None = None) -> str:
+    """Normalizes ASR transcript text, enforcing Simplified Chinese when language is `zh`."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    lang = (language if language is not None else os.getenv("VOICE_AGENT_ASR_LANGUAGE", "zh")).lower()
+    if lang.startswith("zh") and os.getenv("VOICE_AGENT_ASR_SIMPLIFIED_ZH", "1") != "0":
+        try:
+            import zhconv  # type: ignore[import-untyped]
+
+            cleaned = str(zhconv.convert(cleaned, "zh-hans"))
+        except Exception:
+            pass
+    return cleaned
+
 
 class StreamingVAD:
     """Silero VAD v5/v6 wrapper with 512-sample sliding window and offline fallback."""
@@ -110,6 +128,8 @@ class NemotronStreamingASR:
         self._nemo_model: Any = None
         self._hf_asr_model: Any = None
         self._hf_asr_processor: Any = None
+        self._hf_prompt_ids: torch.Tensor | None = None
+        self._hf_prompt_key: tuple[str, str] | None = None
         self.active_backend = "offline-spectral"
         self._encoder_hook_outputs: list[torch.Tensor] = []
 
@@ -276,6 +296,34 @@ class NemotronStreamingASR:
             compute_time_ms=elapsed_ms,
         )
 
+    def _get_hf_prompt_ids(self, asr_lang: str) -> torch.Tensor | None:
+        """Builds and caches Whisper prompt_ids to bias decoding toward Simplified Chinese."""
+        if self._hf_asr_processor is None or not hasattr(self._hf_asr_processor, "get_prompt_ids"):
+            return None
+        custom_prompt = os.getenv("VOICE_AGENT_ASR_INITIAL_PROMPT")
+        if custom_prompt is not None:
+            prompt_text = custom_prompt.strip()
+        elif asr_lang.lower().startswith("zh") and os.getenv("VOICE_AGENT_ASR_SIMPLIFIED_ZH", "1") != "0":
+            prompt_text = DEFAULT_ZH_SIMPLIFIED_PROMPT
+        else:
+            prompt_text = ""
+
+        key = (asr_lang.lower(), prompt_text)
+        if key == self._hf_prompt_key:
+            return self._hf_prompt_ids
+
+        self._hf_prompt_key = key
+        if not prompt_text:
+            self._hf_prompt_ids = None
+            return None
+        try:
+            raw_ids = self._hf_asr_processor.get_prompt_ids(prompt_text, return_tensors="pt")
+            self._hf_prompt_ids = torch.as_tensor(raw_ids, dtype=torch.long, device=self.device)
+        except Exception as exc:
+            logger.warning("Failed to build Whisper prompt_ids: %s", exc)
+            self._hf_prompt_ids = None
+        return self._hf_prompt_ids
+
     def _run_hf_whisper_step(
         self, state: _SessionASRState, *, extract_features: bool = True
     ) -> str:
@@ -296,14 +344,17 @@ class NemotronStreamingASR:
                     top = hidden_states[-1][:, -1:, :].float()
                     self._encoder_hook_outputs = [mid, top]
             asr_lang = os.getenv("VOICE_AGENT_ASR_LANGUAGE", "zh")
-            pred_ids = self._hf_asr_model.generate(
-                input_features,
-                language=asr_lang,
-                task="transcribe",
-                max_new_tokens=64,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "language": asr_lang,
+                "task": "transcribe",
+                "max_new_tokens": 64,
+            }
+            prompt_ids = self._get_hf_prompt_ids(asr_lang)
+            if prompt_ids is not None:
+                gen_kwargs["prompt_ids"] = prompt_ids
+            pred_ids = self._hf_asr_model.generate(input_features, **gen_kwargs)
         decoded = self._hf_asr_processor.batch_decode(pred_ids, skip_special_tokens=True)
-        return str(decoded[0]).strip() if decoded else state.last_partial
+        return normalize_asr_text(str(decoded[0]), language=asr_lang) if decoded else state.last_partial
 
     def _extract_causal_features(self, pcm_16k: np.ndarray) -> torch.Tensor:
         """
@@ -381,11 +432,13 @@ class NemotronStreamingASR:
                 state.accumulated_samples = 0
                 if texts:
                     first = texts[0]
-                    return first.text if hasattr(first, "text") else str(first)
+                    raw_text = first.text if hasattr(first, "text") else str(first)
+                    return normalize_asr_text(raw_text)
                 return state.last_partial
 
             results = self._nemo_model.transcribe([chunk_audio], verbose=False)
         if not results:
             return state.last_partial
         first = results[0]
-        return first.text if hasattr(first, "text") else str(first)
+        raw_text = first.text if hasattr(first, "text") else str(first)
+        return normalize_asr_text(raw_text)
