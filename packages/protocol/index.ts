@@ -10,6 +10,7 @@ export const BINARY_HEADER_BYTES = 24;
 
 export type ClientRole = "controller" | "observer";
 export type AudioMode = "local_device" | "ws_pcm";
+export type PlaybackProfile = "speakers" | "headphones";
 
 export enum StreamKind {
   MicInput = 1,
@@ -57,6 +58,7 @@ export interface EventPayloadMap {
     sample_rate: number;
     role?: ClientRole;
     audio_mode?: AudioMode;
+    playback_profile?: PlaybackProfile;
     input_device?: number | string | null;
     output_device?: number | string | null;
     turn_strategy?: string;

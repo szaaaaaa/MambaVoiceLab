@@ -12,6 +12,7 @@ import {
   GenerationTracker,
   type EventEnvelope,
   type EventPayloadMap,
+  type PlaybackProfile,
   type ProtocolEventType,
 } from "@voice-agent/protocol";
 import { SentenceBuffer, SpeechWsClient } from "@voice-agent/speech";
@@ -61,6 +62,7 @@ export interface PiVoiceControllerOptions {
   autoSpawnBackend?: boolean;
   turnStrategy?: TurnStrategy;
   ttsEngine?: VoiceTtsEngine;
+  playbackProfile?: PlaybackProfile;
   speakerProfile?: string;
   voiceApproveTools?: boolean;
   transport?: VoiceTransport;
@@ -112,6 +114,7 @@ export class PiVoiceSessionController {
   private mode: VoiceInputMode = "handsfree";
   private pttActive = false;
   private ttsEngine: VoiceTtsEngine;
+  private playbackProfile: PlaybackProfile;
   private speakerProfile: string;
   private voiceApproveTools: boolean;
 
@@ -142,6 +145,7 @@ export class PiVoiceSessionController {
       options.autoSpawnBackend ?? process.env.VOICE_AGENT_SKIP_BACKEND_SPAWN !== "1";
 
     this.ttsEngine = options.ttsEngine ?? "qwen3";
+    this.playbackProfile = options.playbackProfile ?? "speakers";
     this.speakerProfile = options.speakerProfile ?? "default";
     this.voiceApproveTools = options.voiceApproveTools ?? false;
 
@@ -179,6 +183,7 @@ export class PiVoiceSessionController {
       connected: this.transport.isConnected(),
       mode: this.mode,
       ttsEngine: this.ttsEngine,
+      playbackProfile: this.playbackProfile,
       speakerProfile: this.speakerProfile,
       turnStrategy: this.turnManager.getStrategy(),
       voiceApproveTools: this.voiceApproveTools,
@@ -265,6 +270,11 @@ export class PiVoiceSessionController {
     this.refreshStatus();
   }
 
+  setPlaybackProfile(profile: PlaybackProfile): void {
+    this.playbackProfile = profile;
+    if (this.enabled && this.transport.isConnected()) this.sendSessionInit();
+  }
+
   stopSpeaking(): void {
     this.speechMutedForReply = true;
     this.cancelActiveSpeech("user_stop_speaking");
@@ -311,6 +321,16 @@ export class PiVoiceSessionController {
       ctx.ui.notify(`TTS 引擎已切换为：${target}`, "info");
       return;
     }
+    if (sub === "playback") {
+      const profile = parts[1]?.toLowerCase();
+      if (profile !== "headphones" && profile !== "speakers") {
+        ctx.ui.notify("用法：/voice playback <headphones|speakers>", "warning");
+        return;
+      }
+      this.setPlaybackProfile(profile);
+      ctx.ui.notify(`播放模式已切换为：${profile === "headphones" ? "耳机" : "外放"}`, "info");
+      return;
+    }
     if (sub === "speaker") {
       const spk = parts.slice(1).join(" ").trim();
       if (!spk) {
@@ -330,14 +350,14 @@ export class PiVoiceSessionController {
     if (sub === "status") {
       const s = this.getStateSummary();
       ctx.ui.notify(
-        `VoiceAgent 状态 | 启用:${s.enabled} 连接:${s.connected} 模式:${s.mode} TTS:${s.ttsEngine} 音色:${s.speakerProfile} 策略:${s.turnStrategy}`,
+        `VoiceAgent 状态 | 启用:${s.enabled} 连接:${s.connected} 模式:${s.mode} 播放:${s.playbackProfile} TTS:${s.ttsEngine} 音色:${s.speakerProfile} 策略:${s.turnStrategy}`,
         "info",
       );
       return;
     }
 
     ctx.ui.notify(
-      "用法：/voice [on|off|handsfree|ptt|engine <qwen3|fast>|speaker <id>|approve <on|off>|status]",
+      "用法：/voice [on|off|handsfree|ptt|engine <qwen3|fast>|playback <headphones|speakers>|speaker <id>|approve <on|off>|status]",
       "warning",
     );
   }
@@ -671,7 +691,7 @@ export class PiVoiceSessionController {
   }
 
   private isAssistantEcho(text: string, reference: string): boolean {
-    if (!reference || hasInterruptCue(text)) return false;
+    if (this.playbackProfile === "headphones" || !reference || hasInterruptCue(text)) return false;
     const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}]+/gu, "");
     const heard = norm(text);
     return heard.length > 0 && heard.length <= 24 && norm(reference).includes(heard);
@@ -725,6 +745,7 @@ export class PiVoiceSessionController {
         sample_rate: 16000,
         role: "controller",
         audio_mode: "local_device",
+        playback_profile: this.playbackProfile,
         turn_strategy: this.turnManager.getStrategy(),
         tts_engine: this.ttsEngine,
       },

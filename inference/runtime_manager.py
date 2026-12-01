@@ -106,6 +106,7 @@ class InferenceRuntimeManager:
         self.asr = NemotronStreamingASR(
             model_id=str(asr_cfg.get("model_id", "nvidia/nemotron-speech-streaming-en-0.6b")),
             chunk_size_ms=int(asr_cfg.get("chunk_size_ms", 80)),
+            preroll_ms=int(self.config.get("audio", {}).get("preroll_buffer_ms", 300)),
         )
         default_adapter = turn_cfg.get("adapter_checkpoint")
         self.turn_adapter = TurnAdapterPredictor(checkpoint_path=default_adapter)

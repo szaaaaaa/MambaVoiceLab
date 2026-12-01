@@ -215,6 +215,7 @@ def create_app(
     daemon = audio_daemon or LocalAudioDaemon(
         input_sample_rate=16000,
         output_sample_rate=runtime.tts.sample_rate,
+        aec_enabled=bool(runtime.config.get("audio", {}).get("aec_enabled", True)),
         headless=headless_audio,
     )
 
@@ -281,6 +282,7 @@ def create_app(
         nonlocal local_controller
         local_controller = None
         daemon.cancel()
+        daemon.headphones = False
         try:
             return dictation.start(input_device=req.input_device if req else None)
         except Exception as exc:
@@ -472,6 +474,7 @@ def create_app(
                 completion_probability = 0.0
                 runtime.turn_adapter.reset_state(session_id)
                 vad_event_kind = "start"
+                preroll_ms = runtime.asr.begin_realtime_utterance(session_id)
                 await send_json_event(
                     make_event(
                         "vad.start",
@@ -479,7 +482,7 @@ def create_app(
                         {
                             "vad_prob": round(vad_prob, 4),
                             "speech_start_pts_ms": pts_ms,
-                            "preroll_included_ms": 300,
+                            "preroll_included_ms": preroll_ms,
                         },
                     )
                 )
@@ -505,6 +508,7 @@ def create_app(
                 pcm16,
                 is_speech=sess.in_speech,
                 extract_features=True,
+                realtime=True,
             )
             if asr_out.partial_text:
                 await send_json_event(
@@ -567,7 +571,7 @@ def create_app(
                         {
                             "mic_rms_db": mic_db,
                             "spk_rms_db": spk_db,
-                            "aec_active": daemon.aec_enabled,
+                            "aec_active": audio_mode == "local_device" and daemon.aec_active,
                         },
                     )
                     await broadcast_to_observers(lvl_evt)
@@ -787,6 +791,7 @@ def create_app(
                                 daemon.cancel()
                                 runtime.reset_session(local_controller[1])
                             local_controller = (ws_id, session_id)
+                            daemon.headphones = envelope.payload.get("playback_profile") == "headphones"
                         output_device = envelope.payload.get("output_device")
                         if envelope.payload.get("turn_strategy"):
                             try:
@@ -922,6 +927,7 @@ def create_app(
                 local_controller = None
                 daemon.stop_capture()
                 daemon.cancel()
+                daemon.headphones = False
             if role == "controller" and (local_controller is None or local_controller[1] != session_id):
                 runtime.reset_session(session_id)
 

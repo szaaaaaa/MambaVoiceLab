@@ -19,6 +19,8 @@ const VOICE_SUBCOMMANDS: AutocompleteItem[] = [
   { value: "engine melo", label: "engine melo", description: "切换至 MeloTTS ONNX 极速人声引擎" },
   { value: "engine qwen3", label: "engine qwen3", description: "切换至 Qwen3-TTS 音色引擎" },
   { value: "engine fast", label: "engine fast", description: "切换至极速低延迟 TTS 引擎" },
+  { value: "playback headphones", label: "playback headphones", description: "耳机模式：不压低麦克风，也不按文本过滤回声" },
+  { value: "playback speakers", label: "playback speakers", description: "外放模式：保留回声保护" },
   { value: "speaker default", label: "speaker <id>", description: "切换目标说话人音色" },
   { value: "approve on", label: "approve on|off", description: "开启/关闭高危工具语音确认辅助" },
   { value: "status", label: "status", description: "查看语音内核连接与模型状态" },
@@ -35,7 +37,7 @@ export function createPiVoiceExtension(options: PiVoiceControllerOptions = {}) {
     });
 
     pi.registerCommand("voice", {
-      description: "控制 VoiceAgent 全双工语音模块 (on|off|ptt|handsfree|engine|speaker|approve|status)",
+      description: "控制 VoiceAgent 全双工语音模块 (on|off|ptt|handsfree|engine|playback|speaker|approve|status)",
       getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
         const lower = prefix.trim().toLowerCase();
         const filtered = VOICE_SUBCOMMANDS.filter(
