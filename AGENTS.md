@@ -1,0 +1,35 @@
+# VoiceAgent 项目持久化协作规范
+
+本文件为 `d:\voice-agent` 的项目级持久化记忆，所有新会话与协作 Agent（Antigravity / Codex / Pi）在改动代码或记录问题时均须遵守以下两条硬约束。
+
+---
+
+## 1. 每次改动必须先定位模块，再做改前/改后评测
+
+禁止“只改代码、凭感觉说变好了”。每次功能或算法改动交付前，必须按以下三步闭环：
+
+1. **先定位受影响模块**：明确列出本次改动命中了下表中的哪几个模块（未命中的模块不虚报）。
+2. **再跑对应评测做前后对比**：运行对应评测脚本，给出**改前基线 vs 改后实测**的量化数值与差值。
+3. **如实给出结论**：明确标注“有提升 / 持平 / 退化”，若引入其他模块退化（如显存上涨、误打断升高）须直接标出。
+
+### 模块与仓库评测入口映射
+
+| 模块 | 对应评测入口 | 核心对比指标 |
+| :--- | :--- | :--- |
+| **ASR** | `evaluation/asr/metrics.py` | WER / CER、技术词召回率、ASR RTF |
+| **TTS** | `evaluation/tts/metrics.py` | 首包延迟 TTFA、TTS RTF、回环 CER、音色相似度 / MOS |
+| **Turn-taking** | `evaluation/turn_taking/metrics.py` | EOT F1 / Recall、判停延迟 |
+| **Pause Handling** | `evaluation/turn_taking/metrics.py` | 句中停顿误截断率（False Cutoff Rate） |
+| **Barge-in**（响应 + 抗误触） | `evaluation/interruption/metrics.py` | 打断召回率、停止延迟 P95、误打断率 / 回声抑制 ERLE |
+| **Backchannel** | `evaluation/interruption/metrics.py` | 附和误取消率（Backchannel False-Cancel Rate） |
+| **Speculative Generation** | `evaluation/end_to_end/benchmark.py` | 推测命中率、端到端节省延迟、无效撤销率 |
+| **端到端** | `evaluation/end_to_end/run_real_4model_benchmark.py` | 尾音到首帧可听延迟（E2E P50 / P95） |
+| **资源** | `evaluation/end_to_end/run_gpu_benchmark.py` | 峰值显存 VRAM（MB）、总 RTF、单步推理耗时 |
+
+---
+
+## 2. 问题记录规范（`docs/bugs.md`）
+
+后续排查出新问题时，统一追加到 `docs/bugs.md`：
+- **正文**：按语音流水线环节归类（音频采集与播放 / 语音识别 ASR / 语音合成 TTS / 回声消除 / 轮次控制与交互状态管理），每条仅用**一句话通顺自然地描述现象**，不堆砌技术名词。
+- **附录**：具体的代码路径、技术根因与修复方案统一放文末附录表格供查阅。
