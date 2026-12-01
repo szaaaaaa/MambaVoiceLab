@@ -16,6 +16,7 @@ import {
 } from "@voice-agent/protocol";
 import { SentenceBuffer, SpeechWsClient } from "@voice-agent/speech";
 import {
+  hasInterruptCue,
   HybridTurnManager,
   PlaybackAwareHistory,
   type TurnAdapterProbabilities,
@@ -38,7 +39,7 @@ import type {
 } from "./pi-host-types.js";
 
 export type VoiceInputMode = "handsfree" | "ptt";
-export type VoiceTtsEngine = "qwen3" | "fast";
+export type VoiceTtsEngine = "melo" | "qwen3" | "fast";
 
 export interface VoiceTransport {
   isConnected(): boolean;
@@ -115,9 +116,8 @@ export class PiVoiceSessionController {
   private voiceApproveTools: boolean;
 
   private inSpeech = false;
-  private speechStartMs = 0;
-  private silenceStartMs = 0;
-  private partialTranscript = "";
+  private echoReference: string | undefined;
+  private speechMutedForReply = false;
   private lastAdapterProb: TurnAdapterProbabilities | null = null;
 
   private assistantSpeaking = false;
@@ -265,6 +265,12 @@ export class PiVoiceSessionController {
     this.refreshStatus();
   }
 
+  stopSpeaking(): void {
+    this.speechMutedForReply = true;
+    this.cancelActiveSpeech("user_stop_speaking");
+    this.refreshStatus();
+  }
+
   setSpeakerProfile(profile: string): void {
     this.speakerProfile = profile.trim() || "default";
     this.refreshStatus();
@@ -297,8 +303,8 @@ export class PiVoiceSessionController {
     }
     if (sub === "engine") {
       const target = (parts[1] ?? "").toLowerCase();
-      if (target !== "qwen3" && target !== "fast") {
-        ctx.ui.notify("用法：/voice engine <qwen3|fast>", "warning");
+      if (target !== "melo" && target !== "qwen3" && target !== "fast") {
+        ctx.ui.notify("用法：/voice engine <melo|qwen3|fast>", "warning");
         return;
       }
       this.setTtsEngine(target);
@@ -340,6 +346,7 @@ export class PiVoiceSessionController {
     this.ctx = ctx;
     if (!this.enabled) return;
 
+    this.speechMutedForReply = false;
     this.prepareAssistantGeneration();
 
     const snap = this.pendingInterruption;
@@ -374,7 +381,7 @@ export class PiVoiceSessionController {
     this.ctx = ctx;
     if (!this.enabled) return;
     // Strictly consume only user-facing text deltas; thinking_delta and toolcall_delta never enter TTS.
-    if (event.assistantMessageEvent.type !== "text_delta") return;
+    if (this.speechMutedForReply || event.assistantMessageEvent.type !== "text_delta") return;
     const delta = event.assistantMessageEvent.delta ?? "";
     if (!delta) return;
 
@@ -564,6 +571,12 @@ export class PiVoiceSessionController {
   private handleBackendEvent(event: EventEnvelope): void {
     if (!this.enabled) return;
 
+    if (event.type === "error") {
+      const { message } = event.payload as EventPayloadMap["error"];
+      this.ctx?.ui.notify(message, "error");
+      return;
+    }
+
     if (event.type === "playback.cursor") {
       const p = event.payload as EventPayloadMap["playback.cursor"];
       this.playbackCharIndex = p.played_char_index;
@@ -586,12 +599,9 @@ export class PiVoiceSessionController {
     }
 
     if (event.type === "vad.start") {
-      const p = event.payload as EventPayloadMap["vad.start"];
       this.inSpeech = true;
-      this.speechStartMs = p.speech_start_pts_ms;
-      this.silenceStartMs = 0;
+      this.echoReference = this.assistantSpeaking ? this.activeAssistantSpeakable : undefined;
       if (this.assistantSpeaking && !this.assistantDucked) {
-        // Stage-1 low-latency barge-in avoidance: duck speaker immediately on suspected user speech.
         this.assistantDucked = true;
         this.sendAudioControl("duck", 0.15);
       }
@@ -600,21 +610,8 @@ export class PiVoiceSessionController {
     }
 
     if (event.type === "vad.end") {
-      const p = event.payload as EventPayloadMap["vad.end"];
       this.inSpeech = false;
-      this.silenceStartMs = p.silence_start_pts_ms;
-      this.evaluatePlaybackOrTurn(p.speech_duration_ms, 240);
       this.refreshStatus();
-      return;
-    }
-
-    if (event.type === "asr.partial") {
-      const p = event.payload as EventPayloadMap["asr.partial"];
-      this.partialTranscript = p.text;
-      if (this.assistantSpeaking) {
-        const speechDur = Math.max(0, p.audio_pts_ms - this.speechStartMs);
-        this.evaluatePlaybackOrTurn(speechDur, 0);
-      }
       return;
     }
 
@@ -625,20 +622,29 @@ export class PiVoiceSessionController {
         pFloorTaking: p.p_floor_taking,
         pNonFloorFeedback: p.p_non_floor_feedback,
       };
-      if (this.assistantSpeaking || this.assistantDucked) {
-        this.evaluatePlaybackOrTurn(240, this.inSpeech ? 0 : 240);
-      }
       return;
     }
 
     if (event.type === "asr.final") {
       const p = event.payload as EventPayloadMap["asr.final"];
       const finalText = p.text.trim();
-      this.partialTranscript = "";
-      if (!finalText) return;
+      const echoReference = this.echoReference;
+      this.echoReference = undefined;
+      this.inSpeech = false;
+      if (!finalText) {
+        if (this.assistantDucked) this.sendAudioControl("resume");
+        this.refreshStatus();
+        return;
+      }
 
       const speechDur = Math.max(0, p.audio_end_pts_ms - p.audio_start_pts_ms);
-      if (this.assistantSpeaking || this.assistantDucked) {
+      if (echoReference !== undefined || this.assistantSpeaking || this.assistantDucked) {
+        if (this.isAssistantEcho(finalText, echoReference ?? this.activeAssistantSpeakable)) {
+          this.assistantDucked = false;
+          this.sendAudioControl("resume");
+          this.refreshStatus();
+          return;
+        }
         const decision = this.turnManager.evaluate({
           vadInSpeech: false,
           speechDurationMs: speechDur,
@@ -664,35 +670,16 @@ export class PiVoiceSessionController {
     }
   }
 
-  private evaluatePlaybackOrTurn(speechDurationMs: number, silenceDurationMs: number): void {
-    if (!this.assistantSpeaking && !this.assistantDucked) return;
-    const decision = this.turnManager.evaluate({
-      vadInSpeech: this.inSpeech,
-      speechDurationMs,
-      silenceDurationMs,
-      assistantSpeaking: true,
-      transcript: this.partialTranscript,
-      adapter: this.lastAdapterProb,
-    });
-    if (
-      decision.event === "INTERRUPTION" ||
-      decision.action === "cancel_and_regenerate" ||
-      decision.action === "cancel_and_listen"
-    ) {
-      this.triggerBargeInInterrupt(decision.reason);
-    } else if (
-      !this.inSpeech &&
-      (decision.event === "BACKCHANNEL" ||
-        decision.event === "NOISE" ||
-        decision.action === "resume_playback")
-    ) {
-      this.assistantDucked = false;
-      this.sendAudioControl("resume");
-    }
+  private isAssistantEcho(text: string, reference: string): boolean {
+    if (!reference || hasInterruptCue(text)) return false;
+    const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}]+/gu, "");
+    const heard = norm(text);
+    return heard.length > 0 && heard.length <= 24 && norm(reference).includes(heard);
   }
 
   private triggerBargeInInterrupt(reason: string): void {
     const prevTurnId = this.tracker.ids.turnId;
+    this.speechMutedForReply = true;
     const heardChars = this.cancelActiveSpeech(reason);
     if (prevTurnId) {
       this.history.markInterrupted(prevTurnId, heardChars);
@@ -773,7 +760,7 @@ export class PiVoiceSessionController {
     } else if (this.inSpeech) {
       this.updateStatus("🎙 Voice 识别中...");
     } else {
-      this.updateStatus(`🎙 Voice 就绪 (${this.ttsEngine})`);
+      this.updateStatus("🎙 Voice 正在倾听（说完自动发送）");
     }
   }
 

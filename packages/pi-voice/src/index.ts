@@ -16,6 +16,7 @@ const VOICE_SUBCOMMANDS: AutocompleteItem[] = [
   { value: "off", label: "off", description: "关闭语音模式" },
   { value: "handsfree", label: "handsfree", description: "免提持续监听模式" },
   { value: "ptt", label: "ptt", description: "按键说话模式 (Alt+V)" },
+  { value: "engine melo", label: "engine melo", description: "切换至 MeloTTS ONNX 极速人声引擎" },
   { value: "engine qwen3", label: "engine qwen3", description: "切换至 Qwen3-TTS 音色引擎" },
   { value: "engine fast", label: "engine fast", description: "切换至极速低延迟 TTS 引擎" },
   { value: "speaker default", label: "speaker <id>", description: "切换目标说话人音色" },

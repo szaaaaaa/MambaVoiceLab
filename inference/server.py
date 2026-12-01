@@ -29,6 +29,7 @@ from inference.audio_io import (
     compute_rms_db,
     list_audio_devices,
 )
+from inference.dictation import DictationController
 from inference.protocol import (
     EventEnvelope,
     StreamKind,
@@ -72,6 +73,14 @@ class AbTestTtsRequest(BaseModel):
     checkpoint_ids: list[str] = Field(default_factory=list)
     blind: bool = True
     speaker_profile: str = "default"
+
+
+class DictationStartRequest(BaseModel):
+    input_device: int | str | None = None
+
+
+class DictationTranscribeRequest(BaseModel):
+    audio_base64: str
 
 
 _HIGH_RISK_KEYWORDS = (
@@ -219,10 +228,13 @@ def create_app(
     )
     app.state.runtime = runtime
     app.state.audio_daemon = daemon
+    dictation = DictationController(runtime, daemon)
+    app.state.dictation = dictation
 
     pending_approvals: dict[str, AgentTurnRequest] = {}
     observers: dict[int, tuple[WebSocket, asyncio.Lock]] = {}
     model_op_lock = asyncio.Lock()
+    local_controller: tuple[int, str] | None = None
 
     async def broadcast_to_observers(event: EventEnvelope) -> None:
         if not observers:
@@ -261,7 +273,39 @@ def create_app(
             "models": runtime.models_info(),
             "observers_connected": len(observers),
             "audio_capture_active": daemon.is_capturing,
+            "dictation_active": dictation.active,
         }
+
+    @app.post("/v1/dictation/start")
+    async def v1_dictation_start(req: DictationStartRequest | None = None) -> dict[str, Any]:
+        nonlocal local_controller
+        local_controller = None
+        daemon.cancel()
+        try:
+            return dictation.start(input_device=req.input_device if req else None)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/v1/dictation/stop")
+    async def v1_dictation_stop() -> dict[str, Any]:
+        try:
+            pcm = dictation.stop()
+            return await asyncio.to_thread(dictation.transcribe_pcm16, pcm)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/v1/dictation/cancel")
+    async def v1_dictation_cancel() -> dict[str, Any]:
+        return dictation.cancel()
+
+    @app.post("/v1/dictation/transcribe")
+    async def v1_dictation_transcribe(req: DictationTranscribeRequest) -> dict[str, Any]:
+        try:
+            raw_b64 = req.audio_base64.split(",", 1)[-1].strip()
+            raw = base64.b64decode(raw_b64)
+            return await asyncio.to_thread(dictation.transcribe_raw, raw)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/models")
     async def models() -> dict[str, Any]:
@@ -352,6 +396,7 @@ def create_app(
 
     @app.websocket("/ws/v1/voice")
     async def voice_ws(ws: WebSocket) -> None:
+        nonlocal local_controller
         await ws.accept()
         ws_id = id(ws)
         session_id = "default"
@@ -362,6 +407,11 @@ def create_app(
         local_mic_queue: asyncio.Queue[tuple[np.ndarray, float, float]] = asyncio.Queue(maxsize=64)
         tts_seq = 0
         frame_counter = 0
+        push_to_talk = False
+        last_speech_pts_ms = 0.0
+        completion_probability = 0.0
+        end_threshold = float(runtime.config.get("turn_manager", {}).get("eot_probability_threshold", 0.72))
+        conservative_timeout_ms = float(runtime.config.get("turn_manager", {}).get("conservative_silence_timeout_ms", 1100))
         send_lock = asyncio.Lock()
         loop = asyncio.get_running_loop()
 
@@ -378,10 +428,29 @@ def create_app(
             if role == "controller":
                 await broadcast_to_observers(event)
 
+        async def finish_utterance() -> None:
+            sess = runtime.get_session(session_id)
+            sess.in_speech = False
+            final_out = runtime.asr.finalize_utterance(session_id)
+            if final_out.partial_text or audio_mode == "local_device":
+                await send_json_event(
+                    make_event(
+                        "asr.final",
+                        session_id,
+                        {
+                            "text": final_out.partial_text,
+                            "audio_start_pts_ms": sess.speech_start_pts_ms,
+                            "audio_end_pts_ms": last_speech_pts_ms,
+                            "compute_ms": round(final_out.compute_time_ms, 2),
+                            "model_id": runtime.active_ids.get("asr", "asr-base-default"),
+                        },
+                    )
+                )
+
         async def ingest_mic_pcm(
             pcm16: np.ndarray, pts_ms: float, rms_db: float | None = None
         ) -> None:
-            nonlocal frame_counter
+            nonlocal frame_counter, last_speech_pts_ms, completion_probability
             frame_counter += 1
             sess = runtime.get_session(session_id)
             if audio_mode == "local_device":
@@ -390,10 +459,18 @@ def create_app(
 
             vad_prob = runtime.vad.score_frame(pcm16)
             vad_event_kind = "ongoing"
+            silence_ms = pts_ms - last_speech_pts_ms
+            use_gru = audio_mode == "local_device" and runtime.turn_strategy in ("adapter", "hybrid")
+            end_of_turn = (
+                silence_ms >= conservative_timeout_ms
+                or (silence_ms >= 160 and completion_probability >= end_threshold)
+            ) if use_gru else silence_ms >= 650
             if not sess.in_speech and vad_prob >= runtime.vad_start_threshold:
                 sess.in_speech = True
                 sess.speech_start_pts_ms = pts_ms
-                sess.silence_frames = 0
+                last_speech_pts_ms = pts_ms
+                completion_probability = 0.0
+                runtime.turn_adapter.reset_state(session_id)
                 vad_event_kind = "start"
                 await send_json_event(
                     make_event(
@@ -406,40 +483,22 @@ def create_app(
                         },
                     )
                 )
-            elif sess.in_speech and vad_prob <= runtime.vad_end_threshold:
-                sess.silence_frames += 1
-                if sess.silence_frames >= 5:
-                    sess.in_speech = False
-                    vad_event_kind = "end"
-                    speech_dur = max(0.0, pts_ms - sess.speech_start_pts_ms)
-                    await send_json_event(
-                        make_event(
-                            "vad.end",
-                            session_id,
-                            {
-                                "vad_prob": round(vad_prob, 4),
-                                "silence_start_pts_ms": pts_ms,
-                                "speech_duration_ms": round(speech_dur, 1),
-                            },
-                        )
+            elif sess.in_speech and vad_prob > runtime.vad_end_threshold:
+                last_speech_pts_ms = pts_ms
+            elif sess.in_speech and not push_to_talk and end_of_turn:
+                vad_event_kind = "end"
+                await send_json_event(
+                    make_event(
+                        "vad.end",
+                        session_id,
+                        {
+                            "vad_prob": round(vad_prob, 4),
+                            "silence_start_pts_ms": last_speech_pts_ms,
+                            "speech_duration_ms": round(last_speech_pts_ms - sess.speech_start_pts_ms, 1),
+                        },
                     )
-                    final_out = runtime.asr.finalize_utterance(session_id)
-                    if final_out.partial_text:
-                        await send_json_event(
-                            make_event(
-                                "asr.final",
-                                session_id,
-                                {
-                                    "text": final_out.partial_text,
-                                    "audio_start_pts_ms": sess.speech_start_pts_ms,
-                                    "audio_end_pts_ms": pts_ms,
-                                    "compute_ms": round(final_out.compute_time_ms, 2),
-                                    "model_id": runtime.active_ids.get("asr", "asr-base-default"),
-                                },
-                            )
-                        )
-            elif sess.in_speech:
-                sess.silence_frames = 0
+                )
+                await finish_utterance()
 
             asr_out = runtime.asr.process_chunk(
                 session_id,
@@ -466,6 +525,7 @@ def create_app(
                     asr_out.encoder_taps,
                     assistant_speaking=sess.assistant_speaking,
                 )
+                completion_probability = pred.p_completion
                 await send_json_event(
                     make_event(
                         "turn.prediction",
@@ -527,7 +587,7 @@ def create_app(
             cancel_event = runtime.register_tts_generation(envelope.session_id, generation_tag)
 
             try:
-                async for chunk in runtime.tts.synthesize_stream(
+                async for chunk in runtime.active_tts.synthesize_stream(
                     text,
                     base_char_start=char_start,
                     speaker_profile=speaker,
@@ -553,6 +613,8 @@ def create_app(
                         generation_id=envelope.generation_id,
                     )
                     if audio_mode == "local_device":
+                        if local_controller != (ws_id, session_id):
+                            return
                         cursor = daemon.enqueue_tts_pcm24k(
                             chunk.pcm16,
                             turn_id=envelope.turn_id or "",
@@ -560,6 +622,7 @@ def create_app(
                             generation_tag=generation_tag,
                             char_start=chunk.char_start,
                             char_end=chunk.char_end,
+                            sample_rate=chunk.sample_rate,
                             output_device=output_device,
                         )
                         sess = runtime.get_session(envelope.session_id)
@@ -607,7 +670,8 @@ def create_app(
             while True:
                 pcm16, pts_ms, rms_db = await local_mic_queue.get()
                 try:
-                    await ingest_mic_pcm(pcm16, pts_ms, rms_db)
+                    if local_controller == (ws_id, session_id):
+                        await ingest_mic_pcm(pcm16, pts_ms, rms_db)
                 finally:
                     local_mic_queue.task_done()
 
@@ -615,7 +679,7 @@ def create_app(
             last_key: tuple[str, int, str] | None = None
             while True:
                 await asyncio.sleep(0.08)
-                if role != "controller" or audio_mode != "local_device":
+                if local_controller != (ws_id, session_id):
                     continue
                 cur = daemon.current_cursor()
                 key = (cur.mode, cur.played_char_index, cur.generation_id)
@@ -672,7 +736,9 @@ def create_app(
                         )
                         continue
 
-                    if frame.stream_kind != StreamKind.MIC_INPUT:
+                    if frame.stream_kind != StreamKind.MIC_INPUT or (
+                        audio_mode == "local_device" and local_controller != (ws_id, session_id)
+                    ):
                         continue
                     await ingest_mic_pcm(frame.pcm16, frame.pts_ms)
 
@@ -712,6 +778,15 @@ def create_app(
                             if envelope.payload.get("audio_mode") == "local_device"
                             else "ws_pcm"
                         )
+                        if audio_mode == "local_device":
+                            if dictation.active:
+                                await ws.close(code=1013, reason="Microphone is recording dictation")
+                                return
+                            if local_controller is not None and local_controller != (ws_id, session_id):
+                                daemon.stop_capture()
+                                daemon.cancel()
+                                runtime.reset_session(local_controller[1])
+                            local_controller = (ws_id, session_id)
                         output_device = envelope.payload.get("output_device")
                         if envelope.payload.get("turn_strategy"):
                             try:
@@ -726,8 +801,9 @@ def create_app(
                         runtime.get_session(session_id)
                         await broadcast_to_observers(_gpu_snapshot_event(session_id))
 
-                    elif role == "observer":
-                        # Observers are read-only subscribers.
+                    elif role == "observer" or (
+                        audio_mode == "local_device" and local_controller != (ws_id, session_id)
+                    ):
                         continue
 
                     elif envelope.type == "session.reset":
@@ -738,30 +814,32 @@ def create_app(
                     elif envelope.type == "audio.control":
                         action = str(envelope.payload.get("action", ""))
                         if action in ("start_mic", "ptt_down"):
-                            daemon.start_capture(
+                            push_to_talk = action == "ptt_down"
+                            if not daemon.start_capture(
                                 _on_hardware_mic_frame,
                                 input_device=envelope.payload.get("input_device"),
-                            )
+                            ):
+                                await send_json_event(make_event("error", session_id, {
+                                    "module": "audio",
+                                    "code": "AUDIO_INPUT_UNAVAILABLE",
+                                    "message": "无法打开麦克风，请检查系统默认音频输入设备。",
+                                    "recoverable": False,
+                                    "fallback_action": "text_only",
+                                }))
+                                await ws.close(code=1011)
+                                return
                         elif action in ("stop_mic", "ptt_up"):
                             daemon.stop_capture()
+                            # Capture callbacks posted before stop must reach ASR before finalizing.
+                            await asyncio.sleep(0)
+                            await local_mic_queue.join()
                             sess = runtime.get_session(session_id)
-                            if sess.in_speech:
+                            if action == "ptt_up" and sess.in_speech:
+                                await finish_utterance()
+                            else:
                                 sess.in_speech = False
-                                final_out = runtime.asr.finalize_utterance(session_id)
-                                if final_out.partial_text:
-                                    await send_json_event(
-                                        make_event(
-                                            "asr.final",
-                                            session_id,
-                                            {
-                                                "text": final_out.partial_text,
-                                                "audio_start_pts_ms": sess.speech_start_pts_ms,
-                                                "audio_end_pts_ms": sess.speech_start_pts_ms,
-                                                "compute_ms": round(final_out.compute_time_ms, 2),
-                                                "model_id": runtime.active_ids.get("asr", "asr-base-default"),
-                                            },
-                                        )
-                                    )
+                                runtime.asr.reset_state(session_id)
+                            push_to_talk = False
                         elif action == "duck":
                             gain = float(envelope.payload.get("duck_gain", 0.15))
                             cur = daemon.duck(gain=gain)
@@ -840,10 +918,11 @@ def create_app(
             tts_worker_task.cancel()
             mic_worker_task.cancel()
             cursor_worker_task.cancel()
-            if role == "controller":
-                if audio_mode == "local_device":
-                    daemon.stop_capture()
-                    daemon.cancel()
+            if local_controller == (ws_id, session_id):
+                local_controller = None
+                daemon.stop_capture()
+                daemon.cancel()
+            if role == "controller" and (local_controller is None or local_controller[1] != session_id):
                 runtime.reset_session(session_id)
 
     # Serve built desktop renderer directly on 127.0.0.1 so Electron loads via secure same-origin HTTP.

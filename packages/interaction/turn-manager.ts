@@ -152,7 +152,7 @@ function looksIncompleteHold(transcript: string): boolean {
   return last !== undefined && HOLD_TRAILING_WORDS.has(last);
 }
 
-function hasInterruptCue(transcript: string): boolean {
+export function hasInterruptCue(transcript: string): boolean {
   const norm = normalizeText(transcript);
   if (!norm) return false;
   return INTERRUPT_CUES.some((cue) => norm === cue || norm.startsWith(`${cue} `) || norm.includes(cue));

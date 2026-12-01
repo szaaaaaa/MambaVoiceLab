@@ -6,6 +6,8 @@ import asyncio
 import base64
 import io
 import json
+import logging
+import os
 import random
 import time
 import wave
@@ -20,12 +22,15 @@ import yaml
 
 from evaluation.asr.metrics import evaluate_asr_predictions
 from inference.asr.nemotron_streaming import NemotronStreamingASR, StreamingVAD
+from inference.model_hub import REPO_ROOT, should_load_heavy_models
 from inference.tts.qwen3_tts import Qwen3StreamingTTS
 from inference.turn_adapter.predictor import TurnAdapterPredictor
 from training.registry import CheckpointRegistry
 
+logger = logging.getLogger(__name__)
+
 VALID_TURN_STRATEGIES = ("fixed_silence", "vad_only", "smart_turn", "adapter", "hybrid")
-VALID_TTS_ENGINES = ("qwen3", "fast")
+VALID_TTS_ENGINES = ("melo", "qwen3", "fast")
 VALID_CHECKPOINT_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".nemo", ".bin")
 
 
@@ -108,6 +113,18 @@ class InferenceRuntimeManager:
             model_id=str(tts_cfg.get("model_id", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")),
             sample_rate=int(self.config.get("audio", {}).get("output_sample_rate", 24000)),
         )
+        self.melo_tts: Any = None
+        if should_load_heavy_models() or os.getenv("VOICE_AGENT_LOAD_MELO_TTS") == "1":
+            self._try_load_melo_tts()
+
+        default_engine = os.getenv("VOICE_AGENT_DEFAULT_TTS_ENGINE", "").strip().lower()
+        if default_engine in ("qwen3", "melo", "fast"):
+            self.tts_engine = "melo" if default_engine == "fast" else default_engine
+        elif self.melo_tts is not None:
+            self.tts_engine = "melo"
+        else:
+            self.tts_engine = "qwen3"
+
         self.active_ids: dict[str, str] = {
             "asr": "asr-base-default",
             "turn_adapter": (
@@ -115,9 +132,27 @@ class InferenceRuntimeManager:
                 if default_adapter and Path(str(default_adapter)).exists()
                 else "turn-gru-untrained"
             ),
-            "tts": "tts-qwen3-default",
+            "tts": "tts-melo-onnx" if self.tts_engine == "melo" and self.melo_tts is not None else "tts-qwen3-default",
         }
         self.sessions: dict[str, SessionRuntimeState] = {}
+
+    def _try_load_melo_tts(self) -> None:
+        model_dir = Path(os.getenv("VOICE_AGENT_MELO_TTS_DIR") or (REPO_ROOT / "models" / "tts" / "onnx" / "vits-melo-tts-zh_en"))
+        if not model_dir.is_dir():
+            return
+        try:
+            from inference.tts.sherpa_onnx_tts import SherpaOnnxTTS
+
+            self.melo_tts = SherpaOnnxTTS(model_dir=model_dir)
+        except Exception as exc:
+            logger.warning("Failed to load SherpaOnnx MeloTTS from %s: %s", model_dir, exc)
+            self.melo_tts = None
+
+    @property
+    def active_tts(self) -> Any:
+        if self.tts_engine in ("melo", "fast") and self.melo_tts is not None:
+            return self.melo_tts
+        return self.tts
 
     @staticmethod
     def _load_config(config_path: str | Path | None) -> dict[str, Any]:
@@ -177,8 +212,16 @@ class InferenceRuntimeManager:
     def set_tts_engine(self, engine: str) -> str:
         if engine not in VALID_TTS_ENGINES:
             raise ValueError(f"Invalid tts engine '{engine}'. Expected one of {VALID_TTS_ENGINES}")
-        self.tts_engine = engine
-        self.tts.force_fast_mode = engine == "fast"
+        normalized = "melo" if engine == "fast" and self.melo_tts is not None else engine
+        if normalized == "melo" and self.melo_tts is None:
+            self._try_load_melo_tts()
+            if self.melo_tts is None:
+                raise ValueError("SherpaOnnx MeloTTS model is not available on disk")
+        if normalized == "qwen3" and should_load_heavy_models() and not self.tts.ensure_loaded():
+            raise ValueError("Qwen3-TTS 模型加载失败，请检查本地模型缓存")
+        self.tts_engine = normalized
+        self.tts.force_fast_mode = normalized == "fast"
+        self.active_ids["tts"] = "tts-melo-onnx" if normalized == "melo" else "tts-qwen3-default"
         return self.tts_engine
 
     def switch_model(self, target: str, checkpoint_path: str | None) -> None:
@@ -236,6 +279,17 @@ class InferenceRuntimeManager:
                 "promoted": True,
                 "builtin": True,
                 "notes": "Pretrained Qwen3-TTS default speaker",
+            },
+            {
+                "checkpoint_id": "tts-melo-onnx",
+                "model_type": "tts",
+                "path": None,
+                "label": "MeloTTS ONNX (极速中英)",
+                "experiment_id": "OPT-MELO",
+                "metrics": {"ttfa_ms": 60.0},
+                "promoted": self.melo_tts is not None,
+                "builtin": True,
+                "notes": "Sherpa-ONNX vits-melo-tts-zh_en CPU low-latency neural voice",
             },
             {
                 "checkpoint_id": "tts-fast-harmonic",
@@ -358,7 +412,12 @@ class InferenceRuntimeManager:
 
         try:
             if task == "tts":
-                self.set_tts_engine("fast" if checkpoint_id == "tts-fast-harmonic" else "qwen3")
+                if checkpoint_id == "tts-melo-onnx":
+                    self.set_tts_engine("melo")
+                elif checkpoint_id == "tts-fast-harmonic":
+                    self.set_tts_engine("fast")
+                else:
+                    self.set_tts_engine("qwen3")
             self.switch_model(task, target_path)
             self.active_ids[task] = checkpoint_id
         except Exception:
@@ -462,14 +521,20 @@ class InferenceRuntimeManager:
                 meta = reg_map.get(cid)
                 if meta is None:
                     raise ValueError(f"Unknown TTS checkpoint_id: {cid}")
-                self.set_tts_engine("fast" if cid == "tts-fast-harmonic" else "qwen3")
+                if cid == "tts-melo-onnx":
+                    self.set_tts_engine("melo")
+                elif cid == "tts-fast-harmonic":
+                    self.set_tts_engine("fast")
+                else:
+                    self.set_tts_engine("qwen3")
                 self.tts.load_checkpoint(meta["path"])
 
                 t0 = time.perf_counter()
                 pcm_parts: list[np.ndarray] = []
                 ttfa_ms = 0.0
-                sample_rate = self.tts.sample_rate
-                async for chunk in self.tts.synthesize_stream(
+                active_tts = self.active_tts
+                sample_rate = active_tts.sample_rate
+                async for chunk in active_tts.synthesize_stream(
                     cleaned, speaker_profile=speaker_profile
                 ):
                     if chunk.chunk_index == 0:
@@ -608,13 +673,21 @@ class InferenceRuntimeManager:
         return {"device": "cpu", "allocated_mb": 0.0, "reserved_mb": 0.0, "total_mb": 0.0}
 
     def models_info(self) -> dict[str, Any]:
-        tts_backend = (
-            "fast-harmonic"
-            if self.tts.force_fast_mode
-            else "qwen3-tts-cuda"
-            if self.tts._model is not None
-            else "offline-harmonic"
-        )
+        if self.tts_engine in ("melo", "fast") and self.melo_tts is not None:
+            tts_backend = "sherpa-onnx-melo"
+        elif self.tts.force_fast_mode:
+            tts_backend = "fast-harmonic"
+        elif self.tts._model is not None:
+            tts_backend = "qwen3-tts-cuda"
+        else:
+            tts_backend = "offline-harmonic"
+
+        available_tts_engines: list[str] = []
+        if self.melo_tts is not None:
+            available_tts_engines.append("melo")
+        if self.tts._model is not None:
+            available_tts_engines.append("qwen3")
+
         return {
             "vad": {"backend": self.vad.backend_name},
             "asr": {
@@ -634,7 +707,8 @@ class InferenceRuntimeManager:
                 "model_id": self.tts.model_id,
                 "backend": tts_backend,
                 "engine": self.tts_engine,
-                "sample_rate": self.tts.sample_rate,
+                "available_engines": available_tts_engines,
+                "sample_rate": self.active_tts.sample_rate,
                 "checkpoint": self.tts.checkpoint_path,
                 "active_id": self.active_ids.get("tts"),
             },

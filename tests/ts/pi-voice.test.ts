@@ -280,6 +280,22 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       ),
     ).toBe(true);
 
+    // A matching speaker echo must not abort even when VAD ends before the final transcript.
+    transport.emitIncoming("vad.start", "pi_test_3", {
+      vad_prob: 0.9, speech_start_pts_ms: 2500, preroll_included_ms: 300,
+    });
+    transport.emitIncoming("asr.partial", "pi_test_3", {
+      text: "四模型同卡常驻", audio_pts_ms: 2800, stability: 0.9, compute_ms: 5,
+    });
+    transport.emitIncoming("vad.end", "pi_test_3", {
+      vad_prob: 0.1, silence_start_pts_ms: 2800, speech_duration_ms: 300,
+    });
+    transport.emitIncoming("asr.final", "pi_test_3", {
+      text: "四模型同卡常驻", audio_start_pts_ms: 2500, audio_end_pts_ms: 2800, compute_ms: 10,
+    });
+    expect(host.abortMock).not.toHaveBeenCalled();
+    expect(host.sentUserMessages).toHaveLength(1);
+
     // Case B: User actively interrupts -> cancels TTS, aborts Pi, steers new message, injects audible prefix!
     transport.emitIncoming("playback.cursor", "pi_test_3", {
       mode: "playing",
@@ -306,6 +322,34 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     expect(injected?.message?.customType).toBe("voice-interruption-context");
     expect(injected?.message?.content).toContain("当前四模型同卡常驻显存仅占用");
     expect(injected?.message?.content).toContain("用户未听到的剩余内容");
+  });
+
+  it("does not restart playback from later text in a stopped reply", async () => {
+    const host = createMockPiHost();
+    const transport = new FakeVoiceTransport();
+    const ctrl = createPiVoiceExtension({ transport })(host.api);
+    await ctrl.enable(host.ctx);
+    const start = () => ctrl.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+    const speak = () => {
+      ctrl.onMessageUpdate({
+        type: "message_update",
+        message: {},
+        assistantMessageEvent: { type: "text_delta", delta: "这句话必须足够长才能在流式回复中触发语音播报。" },
+      }, host.ctx);
+      ctrl.onTurnEnd({ type: "turn_end", turnIndex: 0, message: {}, outcome: "completed" }, host.ctx);
+    };
+
+    start();
+    speak();
+    ctrl.stopSpeaking();
+    const count = transport.sent.filter((e) => e.type === "tts.synthesize").length;
+    expect(count).toBeGreaterThan(0);
+    expect(transport.sent.some((e) => e.type === "generation.cancel")).toBe(true);
+    speak();
+    expect(transport.sent.filter((e) => e.type === "tts.synthesize")).toHaveLength(count);
+    start();
+    speak();
+    expect(transport.sent.filter((e) => e.type === "tts.synthesize").length).toBeGreaterThan(count);
   });
 
   it("blocks destructive shell commands fail-closed when voice tool confirmation is enabled", async () => {

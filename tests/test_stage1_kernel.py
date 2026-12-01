@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
+import pytest
 from starlette.testclient import TestClient
 
 from inference.audio_io import LocalAudioDaemon
@@ -55,6 +58,26 @@ def test_local_audio_daemon_cursor_duck_pause_resume_cancel_and_aec() -> None:
     assert c_cancel.mode == "idle"
     assert c_cancel.played_char_index == c_pause.played_char_index
     daemon.close()
+
+
+def test_unavailable_speaker_reports_tts_error_without_queuing_audio(monkeypatch: pytest.MonkeyPatch) -> None:
+    daemon = LocalAudioDaemon(headless=True)
+    monkeypatch.setattr(daemon, "ensure_output_stream", lambda **_kwargs: False)
+    with TestClient(create_app(audio_daemon=daemon)).websocket_connect("/ws/v1/voice") as ws:
+        def send(event_type: str, payload: dict[str, Any]) -> None:
+            ws.send_text(make_event(event_type, "no_speaker", payload).model_dump_json())
+
+        send("session.init", {"sample_rate": 16000, "audio_mode": "local_device"})
+        send("tts.synthesize", {
+            "text": "speaker test", "sentence_index": 0, "char_start": 0,
+            "char_end": 12, "generation_tag": 1, "speaker_profile": "default",
+        })
+        event = ws.receive_json()
+        if event["type"] == "playback.cursor":
+            event = ws.receive_json()
+        assert event["type"] == "error"
+        assert event["payload"]["code"] == "TTS_SYNTHESIS_ERROR"
+        assert daemon.current_cursor().mode == "idle"
 
 
 def test_controller_observer_broadcast_and_local_device_mode() -> None:
@@ -170,6 +193,98 @@ def test_controller_observer_broadcast_and_local_device_mode() -> None:
                     break
             assert "turn.prediction" in obs_seen
             assert "vad.state" in obs_seen
+
+
+def test_old_live_connection_cannot_stop_new_dictation() -> None:
+    app = create_app(audio_daemon=LocalAudioDaemon(headless=True))
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/v1/voice") as ws:
+            ws.send_json(make_event("session.init", "old_live", {
+                "sample_rate": 16000, "audio_mode": "local_device",
+            }).model_dump())
+            ws.send_json(make_event("audio.control", "old_live", {"action": "start_mic"}).model_dump())
+            assert ws.receive_json()["type"] == "playback.cursor"
+            assert client.get("/health").json()["audio_capture_active"]
+
+            assert client.post("/v1/dictation/start").json()["recording"]
+            ws.send_json(make_event("audio.control", "old_live", {"action": "stop_mic"}).model_dump())
+
+        assert client.get("/health").json()["audio_capture_active"]
+        assert client.post("/v1/dictation/cancel").json()["cancelled"]
+        assert not client.get("/health").json()["audio_capture_active"]
+
+
+def test_old_live_connection_cannot_reset_replacement_with_same_session_id() -> None:
+    app = create_app(audio_daemon=LocalAudioDaemon(headless=True))
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/v1/voice") as current:
+            with client.websocket_connect("/ws/v1/voice") as old:
+                init = make_event("session.init", "same", {
+                    "sample_rate": 16000, "audio_mode": "local_device",
+                }).model_dump_json()
+                old.send_text(init)
+                assert old.receive_json()["type"] == "playback.cursor"
+                current.send_text(init)
+                assert current.receive_json()["type"] == "playback.cursor"
+                replacement_state = app.state.runtime.get_session("same")
+
+            assert app.state.runtime.get_session("same") is replacement_state
+
+
+@pytest.mark.parametrize(("ptt", "completion", "end_pts"), [
+    (False, 0.99, 460), (False, 0.01, 1400), (True, 0.99, 1400),
+])
+def test_local_utterance_survives_a_brief_pause(
+    ptt: bool, completion: float, end_pts: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(audio_daemon=LocalAudioDaemon(headless=True))
+    runtime = app.state.runtime
+    monkeypatch.setattr(runtime.vad, "score_frame", lambda pcm: float(bool(pcm[0])))
+    monkeypatch.setattr(runtime.turn_adapter, "step", lambda *args, **kwargs: SimpleNamespace(
+        p_completion=completion if args[1] is not None else 0.0,
+        p_floor_taking=0.0, p_non_floor_feedback=0.0, adapter_version="test", inference_time_ms=1,
+    ))
+    monkeypatch.setattr(
+        runtime.asr,
+        "finalize_utterance",
+        lambda _session: SimpleNamespace(partial_text="complete sentence", compute_time_ms=1),
+    )
+    with TestClient(app).websocket_connect("/ws/v1/voice") as ws:
+
+        def send(event_type: str, payload: dict[str, Any]) -> None:
+            ws.send_text(make_event(event_type, "pause-test", payload).model_dump_json())
+
+        def frame(seq: int, pts: int, speech: bool) -> set[str]:
+            ws.send_bytes(
+                encode_audio_frame(
+                    stream_kind=StreamKind.MIC_INPUT,
+                    seq=seq,
+                    pts_ms=pts,
+                    sample_rate=16000,
+                    generation_tag=0,
+                    pcm16=np.full(320, int(speech), dtype="<i2"),
+                )
+            )
+            events = set()
+            while "turn.prediction" not in events:
+                events.add(json.loads(ws.receive_text())["type"])
+            return events
+
+        send("session.init", {"sample_rate": 16000, "audio_mode": "local_device"})
+        send("audio.control", {"action": "ptt_down" if ptt else "start_mic"})
+        assert "vad.start" in frame(1, 0, True)
+        assert "asr.final" not in frame(2, 120, False)
+        assert "asr.final" not in frame(3, 140, True)
+        if completion < 0.72:
+            assert "asr.final" not in frame(4, 900, False)
+        events = frame(5, end_pts, False)
+        if ptt:
+            assert "asr.final" not in events
+            send("audio.control", {"action": "ptt_up"})
+            finished = json.loads(ws.receive_text())
+            assert finished["type"] == "asr.final"
+        else:
+            assert {"vad.end", "asr.final"} <= events
 
 
 def test_rest_registry_hot_swap_ab_tests_and_experiments() -> None:

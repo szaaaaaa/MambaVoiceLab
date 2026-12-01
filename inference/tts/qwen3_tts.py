@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from collections.abc import AsyncIterator
@@ -11,7 +12,10 @@ from typing import Any
 import numpy as np
 import torch
 
+from inference.model_hub import resolve_local_hf_snapshot, should_load_heavy_models
 from inference.tts.base import TTSChunk
+
+logger = logging.getLogger(__name__)
 
 
 class Qwen3StreamingTTS:
@@ -30,7 +34,7 @@ class Qwen3StreamingTTS:
         device: str | None = None,
         load_heavy_model: bool = False,
     ) -> None:
-        self.model_id = model_id
+        self.model_id = os.getenv("VOICE_AGENT_HF_TTS_MODEL") or model_id
         self.sample_rate = sample_rate
         self.chunk_samples = int(sample_rate * chunk_ms / 1000)
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -38,28 +42,41 @@ class Qwen3StreamingTTS:
         self.force_fast_mode: bool = False
         self._model: Any = None
 
-        if load_heavy_model or os.getenv("VOICE_AGENT_LOAD_HEAVY_MODELS") == "1":
-            self._try_load_qwen3(model_id)
+        if should_load_heavy_models(load_heavy_model):
+            self._try_load_qwen3(self.model_id)
+
+    def ensure_loaded(self) -> bool:
+        if self._model is not None:
+            return True
+        self._try_load_qwen3(self.model_id)
+        return self._model is not None
 
     def _try_load_qwen3(self, model_ref: str) -> None:
+        resolved_ref, is_local = resolve_local_hf_snapshot(model_ref)
+        if is_local:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
         try:
             from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
             dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
             try:
                 self._model = Qwen3TTSModel.from_pretrained(
-                    model_ref,
+                    resolved_ref,
                     dtype=dtype,
                     device_map=self.device,
                     attn_implementation="sdpa",
+                    local_files_only=is_local,
                 )
             except TypeError:
                 self._model = Qwen3TTSModel.from_pretrained(
-                    model_ref,
+                    resolved_ref,
                     dtype=dtype,
                     device_map=self.device,
+                    local_files_only=is_local,
                 )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load Qwen3-TTS from %s: %s", resolved_ref, exc)
             self._model = None
 
     def load_checkpoint(self, checkpoint_path: str | None) -> None:
@@ -120,10 +137,15 @@ class Qwen3StreamingTTS:
     def _generate_qwen3_wav(self, text: str, speaker_profile: str) -> np.ndarray:
         speaker = "Vivian" if speaker_profile == "default" else speaker_profile
         language = os.getenv("VOICE_AGENT_TTS_LANGUAGE", "Chinese")
-        with torch.inference_mode():
+        # 12.5 Hz codec (~12.5 tokens/sec); cap max_new_tokens so missed EOS never stalls the queue.
+        max_new_tokens = max(96, min(400, len(text) * 8 + 48))
+        with torch.no_grad():
             if hasattr(self._model, "generate_custom_voice"):
                 wavs, sr = self._model.generate_custom_voice(
-                    text=text, language=language, speaker=speaker
+                    text=text,
+                    language=language,
+                    speaker=speaker,
+                    max_new_tokens=max_new_tokens,
                 )
             else:
                 wavs, sr = self._model.generate(text=text)
