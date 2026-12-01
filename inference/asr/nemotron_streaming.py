@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass, field
@@ -11,6 +12,9 @@ import numpy as np
 import torch
 
 from inference.asr.base import ASRStepOutput, FeatureSource, StreamingEncoderCache
+from inference.model_hub import resolve_local_hf_snapshot, should_load_heavy_models
+
+logger = logging.getLogger(__name__)
 
 
 class StreamingVAD:
@@ -109,7 +113,7 @@ class NemotronStreamingASR:
         self.active_backend = "offline-spectral"
         self._encoder_hook_outputs: list[torch.Tensor] = []
 
-        if load_heavy_model or os.getenv("VOICE_AGENT_LOAD_HEAVY_MODELS") == "1":
+        if should_load_heavy_models(load_heavy_model):
             self._try_load_nemo(model_id)
             if self._nemo_model is None:
                 self._try_load_hf_whisper()
@@ -117,6 +121,10 @@ class NemotronStreamingASR:
     def _try_load_hf_whisper(self, model_ref: str | None = None) -> None:
         """Loads multilingual CUDA BF16 Whisper (Chinese + English) when NeMo is absent."""
         repo: str = model_ref or os.getenv("VOICE_AGENT_HF_ASR_MODEL") or "openai/whisper-base"
+        resolved_repo, is_local = resolve_local_hf_snapshot(repo)
+        if is_local:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
         try:
             from transformers import (  # type: ignore[import-untyped]
                 AutoModelForSpeechSeq2Seq,
@@ -124,14 +132,19 @@ class NemotronStreamingASR:
             )
 
             dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
-            self._hf_asr_processor = AutoProcessor.from_pretrained(repo)
+            self._hf_asr_processor = AutoProcessor.from_pretrained(
+                resolved_repo, local_files_only=is_local
+            )
             self._hf_asr_model = (
-                AutoModelForSpeechSeq2Seq.from_pretrained(repo, dtype=dtype)
+                AutoModelForSpeechSeq2Seq.from_pretrained(
+                    resolved_repo, dtype=dtype, local_files_only=is_local
+                )
                 .to(self.device)
                 .eval()
             )
             self.active_backend = f"transformers:{repo}"
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load Whisper ASR from %s: %s", resolved_repo, exc)
             self._hf_asr_model = None
             self._hf_asr_processor = None
 

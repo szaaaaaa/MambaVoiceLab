@@ -314,6 +314,13 @@ def test_turn_baselines_ablation_multitap_and_perf_comparison(tmp_path: Path) ->
     logits, _ = tap_model(multi_taps, pb)
     assert logits.shape == (1, 6, 3)
 
+    # Whisper supplies two taps even with a single-tap checkpoint.
+    predictor = TurnAdapterPredictor(TurnAdapterConfig(encoder_feature_dim=32), device="cpu")
+    multi = predictor.step("whisper", multi_taps, assistant_speaking=False)
+    top = predictor.step("single", multi_taps[:, -1], assistant_speaking=False)
+    assert multi.p_completion == pytest.approx(top.p_completion)
+    assert multi.p_floor_taking == pytest.approx(top.p_floor_taking)
+
     # 2. FixedSilenceBaseline & SmartTurnBaseline match (T, 3) output contract.
     samples = generate_synthetic_turn_dataset(num_sessions=12, seq_len=24, feature_dim=32, seed=11)
     s0 = samples[0]
@@ -382,3 +389,29 @@ def test_turn_baselines_ablation_multitap_and_perf_comparison(tmp_path: Path) ->
     comp = compare_before_after_optimization(before, after)
     assert comp["delta"]["e2e_latency_p50_ms"] < 0
     assert comp["delta"]["peak_vram_mb"] < 0
+
+
+def test_dictation_endpoints_and_headless_start_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    from inference.runtime_manager import pcm16_to_wav_bytes
+
+    monkeypatch.setenv("VOICE_AGENT_HEADLESS_AUDIO", "1")
+    app = create_app()
+    client = TestClient(app)
+
+    start_res = client.post("/v1/dictation/start", json={})
+    assert start_res.status_code == 200
+    assert start_res.json()["recording"] is True
+
+    stop_res = client.post("/v1/dictation/stop")
+    assert stop_res.status_code == 200
+    assert "text" in stop_res.json()
+
+    pcm = (np.sin(2 * np.pi * 240 * np.arange(3200, dtype=np.float32) / 16000.0) * 12000).astype("<i2")
+    wav_b64 = base64.b64encode(pcm16_to_wav_bytes(pcm, 16000)).decode("ascii")
+    transcribe_res = client.post("/v1/dictation/transcribe", json={"audio_base64": wav_b64})
+    assert transcribe_res.status_code == 200
+    body = transcribe_res.json()
+    assert body["duration_ms"] == pytest.approx(200.0, abs=1.0)
+    assert isinstance(body["text"], str)

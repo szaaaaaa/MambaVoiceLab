@@ -63,7 +63,10 @@ class TurnAdapterPredictor:
         feats = encoder_taps.to(device=self.device, dtype=model_dtype)
         if feats.ndim == 2:
             feats = feats.unsqueeze(0)
-        batch, seq_len, _ = feats.shape
+        if feats.ndim == 4:
+            # ASR can provide more taps than the active checkpoint was trained to fuse.
+            feats = feats[:, -self.model.config.num_encoder_taps :]
+        batch, seq_len = feats.shape[0], feats.shape[-2]
         playback_tensor = torch.full(
             (batch, seq_len, 1),
             1.0 if assistant_speaking else 0.0,

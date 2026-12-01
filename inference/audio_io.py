@@ -7,6 +7,7 @@ Falls back cleanly to a deterministic headless software queue when audio hardwar
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -16,6 +17,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -113,6 +116,7 @@ class LocalAudioDaemon:
 
         self._in_stream: Any = None
         self._out_stream: Any = None
+        self._out_sample_rate: int = output_sample_rate
         self._on_frame: Callable[[np.ndarray, float, float], None] | None = None
         self._capture_active = False
 
@@ -175,7 +179,10 @@ class LocalAudioDaemon:
                 )
                 self._in_stream.start()
             except Exception:
+                self.stop_capture()
                 dev_info = sd.query_devices(input_device, "input")
+                self._on_frame = on_frame
+                self._capture_active = True
                 native_sr = int(dev_info.get("default_samplerate", 48000))
                 native_block = max(128, int(round(native_sr * self.frame_samples / self.input_sample_rate)))
                 self._in_stream = sd.InputStream(
@@ -188,8 +195,9 @@ class LocalAudioDaemon:
                 )
                 self._in_stream.start()
             return True
-        except Exception:
-            self._in_stream = None
+        except Exception as exc:
+            self.stop_capture()
+            logger.warning("Failed to open audio input stream: %s", exc)
             return False
 
     def stop_capture(self) -> None:
@@ -212,21 +220,53 @@ class LocalAudioDaemon:
         try:
             import sounddevice as sd  # type: ignore[import-untyped]
 
-            def _out_cb(outdata: np.ndarray, frames: int, _time_info: Any, _status: Any) -> None:
-                buf = self._pull_output_samples(frames)
-                outdata[:, 0] = buf
+            try:
+                dev_info = sd.query_devices(output_device, "output")
+                native_sr = int(dev_info.get("default_samplerate", self.output_sample_rate))
+                max_ch = int(dev_info.get("max_output_channels", 1))
+            except Exception:
+                native_sr = self.output_sample_rate
+                max_ch = 1
 
-            self._out_stream = sd.OutputStream(
-                samplerate=self.output_sample_rate,
-                blocksize=int(self.output_sample_rate * 0.02),
-                channels=1,
-                dtype="float32",
-                device=output_device,
-                callback=_out_cb,
-            )
-            self._out_stream.start()
-            return True
-        except Exception:
+            candidates: list[tuple[int, int]] = []
+            if max_ch >= 2:
+                candidates.append((native_sr, 2))
+            candidates.append((native_sr, 1))
+            if native_sr != self.output_sample_rate:
+                if max_ch >= 2:
+                    candidates.append((self.output_sample_rate, 2))
+                candidates.append((self.output_sample_rate, 1))
+
+            last_err: Exception | None = None
+            for sr, ch in candidates:
+                try:
+                    def _make_out_cb(channels: int) -> Callable[..., None]:
+                        def _out_cb(outdata: np.ndarray, frames: int, _time_info: Any, _status: Any) -> None:
+                            buf = self._pull_output_samples(frames)
+                            outdata[:, 0] = buf
+                            if channels > 1:
+                                outdata[:, 1] = buf
+                        return _out_cb
+
+                    stream = sd.OutputStream(
+                        samplerate=sr,
+                        blocksize=max(128, int(sr * 0.02)),
+                        channels=ch,
+                        dtype="float32",
+                        device=output_device,
+                        callback=_make_out_cb(ch),
+                    )
+                    stream.start()
+                    self._out_stream = stream
+                    self._out_sample_rate = sr
+                    return True
+                except Exception as exc:
+                    last_err = exc
+            logger.warning("Failed to open audio output stream: %s", last_err)
+            self._out_stream = None
+            return False
+        except Exception as exc:
+            logger.warning("Audio output unavailable: %s", exc)
             self._out_stream = None
             return False
 
@@ -239,12 +279,21 @@ class LocalAudioDaemon:
         generation_tag: int,
         char_start: int,
         char_end: int,
+        sample_rate: int | None = None,
         output_device: int | str | None = None,
     ) -> HardwarePlaybackCursor:
-        self.ensure_output_stream(output_device=output_device)
+        if not self.ensure_output_stream(output_device=output_device):
+            raise RuntimeError("无法打开扬声器，请检查系统默认音频输出设备。")
         arr = np.asarray(pcm16, dtype=np.int16).reshape(-1).astype(np.float32) / 32768.0
         if arr.size == 0:
             return self.current_cursor()
+        src_sr = sample_rate or self.output_sample_rate
+        dst_sr = self._out_sample_rate
+        if src_sr != dst_sr and src_sr > 0 and dst_sr > 0:
+            target_len = max(1, int(round(arr.size * dst_sr / src_sr)))
+            xp = np.linspace(0.0, 1.0, arr.size, dtype=np.float32)
+            x_new = np.linspace(0.0, 1.0, target_len, dtype=np.float32)
+            arr = np.interp(x_new, xp, arr).astype(np.float32)
         with self._lock:
             if generation_id != self._generation_id:
                 self._turn_id = turn_id
@@ -336,8 +385,8 @@ class LocalAudioDaemon:
         if not active or spk_rms < 1e-4:
             return mic_f32
         mic_rms = float(np.sqrt(np.mean(mic_f32 * mic_f32) + 1e-12))
-        if mic_rms < spk_rms * 0.45:
-            return mic_f32 * 0.15
+        if mic_rms < spk_rms * 0.75:
+            return mic_f32 * 0.08
         return mic_f32
 
     def _pull_output_samples(self, frames: int) -> np.ndarray:
@@ -378,7 +427,7 @@ class LocalAudioDaemon:
             return out
 
     def _cursor_locked(self) -> HardwarePlaybackCursor:
-        dur_ms = (self._played_samples / max(1, self.output_sample_rate)) * 1000.0
+        dur_ms = (self._played_samples / max(1, self._out_sample_rate)) * 1000.0
         return HardwarePlaybackCursor(
             turn_id=self._turn_id,
             generation_id=self._generation_id,
