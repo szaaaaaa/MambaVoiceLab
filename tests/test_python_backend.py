@@ -415,3 +415,37 @@ def test_dictation_endpoints_and_headless_start_stop(monkeypatch: pytest.MonkeyP
     body = transcribe_res.json()
     assert body["duration_ms"] == pytest.approx(200.0, abs=1.0)
     assert isinstance(body["text"], str)
+
+
+def test_asr_simplified_chinese_normalization_and_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    from inference.asr.nemotron_streaming import (
+        DEFAULT_ZH_SIMPLIFIED_PROMPT,
+        NemotronStreamingASR,
+        normalize_asr_text,
+    )
+
+    assert normalize_asr_text("  為什麼輸出的文字是繁體  ", language="zh") == "为什么输出的文字是繁体"
+    assert normalize_asr_text("由我重點講講encoder的模塊", language="zh") == "由我重点讲讲encoder的模块"
+    assert normalize_asr_text("Transformer的注意力機制", language="zh") == "Transformer的注意力机制"
+
+    # Opt-out flag preserves original script; non-zh language is untouched.
+    monkeypatch.setenv("VOICE_AGENT_ASR_SIMPLIFIED_ZH", "0")
+    assert normalize_asr_text("為什麼", language="zh") == "為什麼"
+    monkeypatch.delenv("VOICE_AGENT_ASR_SIMPLIFIED_ZH", raising=False)
+    assert normalize_asr_text("為什麼", language="en") == "為什麼"
+
+    # Whisper prompt_ids helper builds & caches Simplified Chinese prompt for zh.
+    calls: list[str] = []
+
+    class _DummyProcessor:
+        def get_prompt_ids(self, text: str, return_tensors: str = "pt") -> list[int]:
+            calls.append(text)
+            return [50361, 100, 200]
+
+    asr = NemotronStreamingASR(device="cpu", load_heavy_model=False)
+    asr._hf_asr_processor = _DummyProcessor()
+    p1 = asr._get_hf_prompt_ids("zh")
+    p2 = asr._get_hf_prompt_ids("zh")
+    assert p1 is not None and p1 is p2
+    assert calls == [DEFAULT_ZH_SIMPLIFIED_PROMPT]
+    assert asr._get_hf_prompt_ids("en") is None
