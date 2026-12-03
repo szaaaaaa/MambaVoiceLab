@@ -2,11 +2,11 @@
 
 **本地全双工语音训练推理内核 · 热插拔 Pi `/voice` 语音扩展 · 桌面算法实验观测工作台**
 
-VoiceAgent 是一个聚焦 **流式语音识别（ASR）微调、流式语音合成（TTS）音色适配、全双工因果轮次预测（Turn Adapter）及消费级 8 GB GPU 低延迟推理优化** 的语音算法研发与集成项目：
+VoiceAgent 用本地语音模型为 Pi Agent 提供实时对话，也支持在桌面工作台比较语音模型和交互策略。
 
-1. **底层语音训练与实时推理内核（`inference/`, `training/`, `evaluation/`）**：在本地 RTX 5070 8GB 显卡上同卡运行 `Silero VAD` + 流式 `Nemotron-0.6B / Whisper` + 冻结特征驱动的 `CausalTurnGRU`（~215K 参数）+ 流式 `Qwen3-TTS-0.6B`（实测四模型峰值显存仅 **2,402.4 MB**），并提供基于 Google Drive / Hugging Face `streaming=True` 的零本地囤积微调与评测流水线。
-2. **热插拔 Pi `/voice` 语音扩展（`packages/pi-voice/`）**：不重复造 Agent Runtime 轮子，以标准 `pi-package` 形态一行命令挂载至本机二次开发的 **Pi Agent**，提供像 AGY / Codex 语音模式一样的全双工免提对话、按住说话（`Alt+V`）、实时打断（Barge-in）与真实已听播放进度上下文同步。
-3. **桌面算法实验与观测工作台（`apps/desktop/`）**：面向语音算法迭代的 Electron 实时观测与评测工具台——支持旁路实时绘制正在运行的 Pi `/voice` 会话波形、VAD 与 `CausalTurnGRU` 三头概率曲线，支持一键热插拔模型 Checkpoint、ASR/TTS 多模型 A/B 双盲 MOS 对比以及 Bad Case 录音注入回放。
+1. **本地训练与推理**（`inference/`、`training/`、`evaluation/`）涵盖 Silero VAD、流式 ASR、CausalTurnGRU 轮次预测和流式 TTS。Windows 配置默认使用 Whisper base，支持简体中文转写。TTS 可用 Qwen3-TTS 或 MeloTTS ONNX。训练和模型配置见[开发与微调实验指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)。
+2. **Pi 语音扩展**（`packages/pi-voice/`）提供免提对话、PTT、用户打断及播放进度同步。耳机模式允许播报期间正常拾音，外放模式保留回声保护。
+3. **桌面工作台**（`apps/desktop/`）可旁路观测 Pi 会话的波形、VAD 与轮次概率，支持切换模型检查点、对比 ASR 转写、盲听 TTS 和回放失败录音。
 
 ---
 
@@ -38,25 +38,44 @@ VoiceAgent 是一个聚焦 **流式语音识别（ASR）微调、流式语音合
 
 ## 快速开始
 
+以下命令在仓库根目录执行。Windows 本机开发使用 Python 3.11 或更新版本和 Node.js 22 或更新版本。先按[技术栈与性能预算规范](docs/live/TECH_STACK.md)准备 `.venv`、推理依赖和本地模型，再运行 `npm ci` 安装桌面依赖。
+
 ### 1. 启动本地 Python 语音内核
+
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn inference.server:app --host 127.0.0.1 --port 8765
 ```
 
-### 2. 将 `/voice` 挂载到本机二次开发 Pi Agent
-```powershell
-# 持久路径软链挂载（后续代码改动在 Pi 内执行 /reload 即可热生效）
-pi install d:/voice-agent/packages/pi-voice
+### 2. 将 `/voice` 挂载到 Pi Agent
 
-# 启动 Pi 并开启语音模式
+```powershell
+pi install (Resolve-Path .\packages\pi-voice).Path
 pi --voice
 ```
 
+在 Pi 内运行 `/voice status` 查看连接状态。免提用 `/voice handsfree`，按键说话用 `/voice ptt` 和 `Alt+V`。使用耳机时运行 `/voice playback headphones`，换回扬声器时运行 `/voice playback speakers`。扬声器是默认配置。
+
 ### 3. 打开桌面算法实验与观测工作台
-双击桌面 `VoiceAgent` 图标，或在仓库根目录执行：
+
 ```powershell
-npm run build -w @voice-agent/desktop; .\node_modules\electron\dist\electron.exe apps/desktop
+npm run desktop
 ```
+
+使用桌面启动脚本加载 GPU 模型时，运行 `npm run desktop:gpu`。
+
+---
+
+## 回归评测
+
+组件改动前后使用同一份输入、模型配置和设备，保存逐样本结果及指标差值。各模块的评测入口和指标见[项目协作规范](AGENTS.md)。
+
+| 入口 | 主要用途 |
+|---|---|
+| `python -m evaluation.asr.replay_realtime --corpus outputs/asr-realtime-corpus --out outputs/asr-replay.json` | 回放 7 条合成语音，检查空闲后起音、中英混说、弱音及句中停顿。首次生成素材需要本地 MeloTTS，推理需要本地 Whisper 与 Silero VAD。 |
+| `npm test -- tests/ts/pi-voice.test.ts` | 验证 Pi 控制器的打断、附和和耳机与扬声器模式。 |
+| `python -m evaluation.end_to_end.run_real_4model_benchmark` | 检查本地四模型同卡运行、语音回环和显存。 |
+
+回放脚本使用软件音频输入。测量扬声器或耳机上的实际停声时间需要设备回环。现有合成样本中的前后差值和限制见[实时输入与耳机模式回归报告](docs/experiments/2026-12-01-b12-b13-realtime-input.md)。
 
 ---
 
@@ -78,7 +97,7 @@ VoiceAgent/
 ├── apps/
 │   └── desktop/             # 桌面算法实验与观测工作台 (Electron + React + TypeScript)
 ├── configs/                 # 运行时与实验超参数配置
-├── models/                  # 本地模型权重缓存与 models/registry.json 注册表 (忽略大权重文件)
+├── models/                  # 本地模型缓存与检查点目录，约定见 models/README.md
 └── docs/                    # 项目文档中心
     ├── live/                # [权威依据] V2.0 PRD 与现行全套技术/协议/实验规范
     ├── experiments/         # RTX 5070 实测基准、Turn Adapter 消融报告与 JSON 快照
