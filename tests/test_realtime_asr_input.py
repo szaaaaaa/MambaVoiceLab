@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
+import os
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import sounddevice as sd
+import torch
 from starlette.testclient import TestClient
 
 from inference.asr.nemotron_streaming import NemotronStreamingASR
@@ -49,6 +51,153 @@ def test_whisper_realtime_keeps_only_preroll_and_throttles_partial(monkeypatch: 
     asr.process_chunk("dictation", speech, is_speech=True, extract_features=False)
     asr.finalize_utterance("dictation")
     np.testing.assert_array_equal(decoded[-1], speech)
+
+
+def test_whisper_consumes_fresh_taps_and_never_drops_voiced_tail(monkeypatch: pytest.MonkeyPatch) -> None:
+    asr = NemotronStreamingASR(device="cpu")
+    monkeypatch.setattr(asr, "_hf_asr_model", object())
+    calls: list[bool] = []
+
+    def decode(_state: Any, *, extract_features: bool) -> str:
+        calls.append(extract_features)
+        if extract_features:
+            asr._encoder_hook_outputs.append(torch.ones(1, 1, 128))
+        return "给我看报错" if len(calls) == 1 else "给我看日志"
+
+    monkeypatch.setattr(asr, "_run_hf_whisper_step", decode)
+    voiced = np.full(5120, 1000, dtype=np.int16)
+    silence = np.zeros(6400, dtype=np.int16)
+    first = asr.process_chunk("covered", voiced, is_speech=True, realtime=True)
+    assert first.feature_source == "asr_encoder" and first.partial_stability == 0
+    next_step = asr.process_chunk("covered", voiced, is_speech=True, realtime=True)
+    assert next_step.partial_stability == 3 / 5
+    quiet = asr.process_chunk("covered", silence, is_speech=True, realtime=True, speech_frame=False)
+    assert quiet.feature_source == "acoustic_logmel" and quiet.partial_stability is None
+    assert quiet.encoder_taps is not None and torch.count_nonzero(quiet.encoder_taps).item() == 0
+    # Zero new voiced speech after last decode -> reuses last partial with zero extra RTF.
+    assert asr.finalize_utterance("covered").partial_text == next_step.partial_text
+    assert calls == [True, True]
+
+    # Even a single 20ms voiced tail frame invalidates the cache so no trailing syllable is dropped.
+    asr.process_chunk("new_tail", voiced, is_speech=True, realtime=True)
+    asr.process_chunk("new_tail", voiced[:320], is_speech=True, realtime=True)
+    asr.finalize_utterance("new_tail")
+    assert calls == [True, True, True, False]
+
+
+def test_whisper_step_passes_attention_mask_and_long_token_budget() -> None:
+    asr = NemotronStreamingASR(device="cpu")
+    seen_proc_kwargs: dict[str, Any] = {}
+    seen_gen_kwargs: dict[str, Any] = {}
+
+    class _DummyProcessor:
+        def __call__(self, _audio: np.ndarray, **kwargs: Any) -> SimpleNamespace:
+            seen_proc_kwargs.update(kwargs)
+            return SimpleNamespace(
+                input_features=torch.zeros(1, 80, 3000),
+                attention_mask=torch.ones(1, 3000, dtype=torch.long),
+            )
+
+        def batch_decode(self, _ids: Any, **_kwargs: Any) -> list[str]:
+            return ["测试结果"]
+
+    class _DummyModel:
+        def parameters(self) -> Any:
+            return iter([torch.zeros(1)])
+
+        def generate(self, _feats: torch.Tensor, **kwargs: Any) -> list[list[int]]:
+            seen_gen_kwargs.update(kwargs)
+            return [[1, 2, 3]]
+
+    asr._hf_asr_processor = _DummyProcessor()
+    asr._hf_asr_model = _DummyModel()
+    asr.process_chunk("long_budget", np.ones(1600, dtype=np.int16), is_speech=True, extract_features=False)
+    out = asr.finalize_utterance("long_budget")
+    assert out.partial_text == "测试结果"
+    assert seen_proc_kwargs.get("return_attention_mask") is True
+    assert "attention_mask" in seen_gen_kwargs
+    assert seen_gen_kwargs["max_new_tokens"] >= 256
+
+
+@pytest.mark.parametrize(("partial", "expected_ms", "stop"), [
+    ("帮我看一下报错", 420, False),
+    ("我想改一下那个", 1100, False),
+    ("还是先看看，", 1100, False),
+    ("停下", 420, False),
+    ("停下", 220, True),
+])
+def test_local_ws_adaptive_eot_and_fresh_partials(
+    monkeypatch: pytest.MonkeyPatch, partial: str, expected_ms: int, stop: bool,
+) -> None:
+    runtime = InferenceRuntimeManager()
+    monkeypatch.setattr(runtime.asr, "_hf_asr_model", object())
+    monkeypatch.setattr(runtime.asr, "active_backend", "transformers:fixture")
+    monkeypatch.setattr(runtime.asr, "_run_hf_whisper_step", lambda *_args, **_kwargs: partial)
+    monkeypatch.setattr(runtime.vad, "score_frame", lambda pcm: float(np.any(pcm)))
+    monkeypatch.setattr(runtime.turn_adapter, "step", lambda *_args, **_kwargs: SimpleNamespace(
+        p_completion=0.01, p_floor_taking=0.99, p_non_floor_feedback=0, adapter_version="fixture", inference_time_ms=0,
+    ))
+    daemon = LocalAudioDaemon(headless=True)
+    events = []
+    with TestClient(create_app(runtime, audio_daemon=daemon)).websocket_connect("/ws/v1/voice") as ws:
+        def send(kind: str, payload: dict[str, Any]) -> None:
+            ws.send_json(make_event(kind, "eot", payload).model_dump())
+
+        def frame(index: int, voiced: bool) -> None:
+            ws.send_bytes(encode_audio_frame(
+                stream_kind=StreamKind.MIC_INPUT, seq=index, pts_ms=(index + 1) * 20,
+                sample_rate=16000, generation_tag=0, pcm16=np.full(320, 1000 if voiced else 0, dtype=np.int16),
+            ))
+
+        send("session.init", {"sample_rate": 16000, "audio_mode": "local_device"})
+        ws.receive_json()  # local playback cursor acknowledges initialization
+        if stop:
+            daemon.enqueue_tts_pcm24k(
+                np.full(24000, 10000, dtype=np.int16), turn_id="turn", generation_id="gen",
+                generation_tag=1, char_start=0, char_end=2,
+            )
+        for index in range(16):
+            frame(index, True)
+        while True:
+            event = ws.receive_json()
+            events.append(event)
+            if event["type"] == "asr.partial":
+                break
+        if stop:
+            send("generation.cancel", {"generation_tag": 1, "reason": "partial_interrupt_cue"})
+        # Report the first finalized frame without relying on wall-clock sleeps.
+        original = runtime.asr.finalize_utterance
+        finalized_at = []
+        score = runtime.vad.score_frame
+        frame_count = 16
+
+        def count_score(pcm: np.ndarray) -> float:
+            nonlocal frame_count
+            frame_count += 1
+            return score(pcm)
+
+        def finalize(session: str) -> Any:
+            finalized_at.append((frame_count - 16) * 20)
+            return original(session)
+
+        monkeypatch.setattr(runtime.vad, "score_frame", count_score)
+        monkeypatch.setattr(runtime.asr, "finalize_utterance", finalize)
+        for index in range(16, 77):
+            frame(index, False)
+        send("model.switch", {"target": "sentinel"})
+        while True:
+            event = ws.receive_json()
+            if event["type"] == "error":
+                assert event["payload"]["code"] == "MODEL_SWITCH_ERROR"
+                break
+            events.append(event)
+    partials = [event["payload"] for event in events if event["type"] == "asr.partial"]
+    if os.getenv("VOICE_AGENT_REPLAY_REPORT") == "1":
+        print(f"EOT_REPLAY {partial=!r} {stop=} {finalized_at=} partial_events={len(partials)}")
+    assert finalized_at == [expected_ms]
+    assert len(partials) == 1 and partials[0]["stability"] == 0
+    assert partials[0]["speech_duration_ms"] == 300
+    assert [event["payload"]["text"] for event in events if event["type"] == "asr.final"] == [partial]
 
 
 def test_ws_reports_actual_preroll_but_excludes_it_from_turn_duration(monkeypatch: pytest.MonkeyPatch) -> None:

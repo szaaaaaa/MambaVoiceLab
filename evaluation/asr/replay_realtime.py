@@ -83,7 +83,7 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
     t_frame = 0
     decode_ms = 0.0
     gains = []
-    original = runtime.asr._run_hf_whisper_step
+    original = runtime.asr._run_asr_step
     original_final = runtime.asr.finalize_utterance
     original_vad = runtime.vad.score_frame
 
@@ -107,7 +107,7 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
     daemon = LocalAudioDaemon(headless=True)
     app = create_app(runtime, audio_daemon=daemon)
     with (
-        patch.object(runtime.asr, "_run_hf_whisper_step", decode),
+        patch.object(runtime.asr, "_run_asr_step", decode),
         patch.object(runtime.asr, "finalize_utterance", finalize),
         patch.object(runtime.vad, "score_frame", score),
         TestClient(app).websocket_connect("/ws/v1/voice") as ws,
@@ -144,13 +144,14 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
     def events(kind: str) -> list[dict[str, Any]]:
         return [ev["payload"] for ev in recorder if ev["type"] == kind]
 
-    starts, ends, finals = (events(kind) for kind in ("vad.start", "vad.end", "asr.final"))
+    starts, ends, partials, finals = (events(kind) for kind in ("vad.start", "vad.end", "asr.partial", "asr.final"))
     return {
         "reference": reference, "hypothesis": " ".join(f["text"] for f in finals if f["text"]),
         "duration_s": pcm.size / 16000, "decode_ms": round(decode_ms, 2),
         "first_decode_input_ms": decode_spans[0] / 16 if decode_spans else 0,
         "final_decode_input_ms": decode_spans[-1] / 16 if finals else 0,
-        "decode_calls": len(decode_spans), "preroll_ms": [s["preroll_included_ms"] for s in starts],
+        "decode_calls": len(decode_spans), "partial_events": len(partials),
+        "preroll_ms": [s["preroll_included_ms"] for s in starts],
         "detected_turns": len(ends), "speech_duration_ms": [e["speech_duration_ms"] for e in ends],
         "vad_end_ms_after_last_vad_speech": t_ends[-1] - ends[-1]["silence_start_pts_ms"] if ends else None,
         "mid_pause_cutoff": any(t < idle * 1000 + pcm.size / 16 - 100 for t in t_ends),
@@ -158,15 +159,16 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
     }
 
 
-def run(directory: Path) -> dict[str, Any]:
-    # Only Whisper is under test; don't load unrelated TTS/model weights into the service.
+def run(directory: Path, *, asr_engine: str | None = None) -> dict[str, Any]:
+    # Only ASR is under test; don't load unrelated TTS weights into the service.
     os.environ["VOICE_AGENT_LOAD_HEAVY_MODELS"] = "0"
     os.environ["VOICE_AGENT_ASR_LANGUAGE"] = "zh"
     audio = load_audio(directory)
     runtime = InferenceRuntimeManager()
-    runtime.asr._try_load_hf_whisper("openai/whisper-base")
-    if runtime.asr.active_backend != "transformers:openai/whisper-base":
-        raise RuntimeError("Local Whisper base weights are required")
+    engine = asr_engine or runtime.asr.asr_engine
+    runtime.asr.switch_backend(engine, load_weights=True)
+    if runtime.asr.active_backend == "unloaded":
+        raise RuntimeError(f"ASR engine '{engine}' failed to load")
     if not runtime.vad.backend_name.startswith("silero"):
         raise RuntimeError("Real Silero VAD is required")
     runtime.set_turn_strategy("hybrid")
@@ -191,6 +193,7 @@ def run(directory: Path) -> dict[str, Any]:
                                if r["vad_end_ms_after_last_vad_speech"] is not None],
     )
     return {
+        "engine": runtime.asr.asr_engine,
         "backend": runtime.asr.active_backend, "vad": runtime.vad.backend_name, "device": runtime.asr.device,
         "rows": rows, "asr": asdict(asr), "turn": asdict(turn), "technical_term_recall": technical_recall(refs, hyps),
         "weak_bargein_transcript_recall": asr.command_accuracy,
@@ -201,9 +204,10 @@ def run(directory: Path) -> dict[str, Any]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, default=Path("outputs/asr-realtime-corpus"))
+    parser.add_argument("--asr-engine", default=None, help="whisper_base | whisper_turbo | qwen3_asr | sensevoice")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    result = run(args.corpus)
+    result = run(args.corpus, asr_engine=args.asr_engine)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(args.out)

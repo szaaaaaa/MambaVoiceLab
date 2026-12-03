@@ -8,7 +8,13 @@ import type { AutocompleteItem, PiExtensionAPI } from "./pi-host-types.js";
 import { PiVoiceSessionController, type PiVoiceControllerOptions } from "./voice-session.js";
 
 export { PiVoiceSessionController } from "./voice-session.js";
-export type { PiVoiceControllerOptions, VoiceInputMode, VoiceTtsEngine, VoiceTransport } from "./voice-session.js";
+export type {
+  PiVoiceControllerOptions,
+  VoiceAsrEngine,
+  VoiceInputMode,
+  VoiceTtsEngine,
+  VoiceTransport,
+} from "./voice-session.js";
 export type { PiExtensionAPI, PiExtensionContext } from "./pi-host-types.js";
 
 const VOICE_SUBCOMMANDS: AutocompleteItem[] = [
@@ -16,6 +22,10 @@ const VOICE_SUBCOMMANDS: AutocompleteItem[] = [
   { value: "off", label: "off", description: "关闭语音模式" },
   { value: "handsfree", label: "handsfree", description: "免提持续监听模式" },
   { value: "ptt", label: "ptt", description: "按键说话模式 (Alt+V)" },
+  { value: "asr qwen3_asr", label: "asr qwen3_asr", description: "切换至 Qwen3-ASR 0.6B 语音识别" },
+  { value: "asr whisper_turbo", label: "asr whisper_turbo", description: "切换至 Whisper large-v3-turbo 语音识别" },
+  { value: "asr sensevoice", label: "asr sensevoice", description: "切换至 SenseVoice-Small (ONNX) 语音识别" },
+  { value: "asr whisper_base", label: "asr whisper_base", description: "切换至 Whisper base 基线语音识别" },
   { value: "engine melo", label: "engine melo", description: "切换至 MeloTTS ONNX 极速人声引擎" },
   { value: "engine qwen3", label: "engine qwen3", description: "切换至 Qwen3-TTS 音色引擎" },
   { value: "engine fast", label: "engine fast", description: "切换至极速低延迟 TTS 引擎" },

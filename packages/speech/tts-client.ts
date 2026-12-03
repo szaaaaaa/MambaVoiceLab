@@ -42,6 +42,7 @@ export class SentenceBuffer {
   private rawPending = "";
   private speakablePending = "";
   private inCodeFence = false;
+  private inlineCodeDelimiter = "";
   private inThinkTag = false;
   private sentenceIndex = 0;
   private emittedChars = 0;
@@ -68,6 +69,7 @@ export class SentenceBuffer {
     this.rawPending = "";
     this.speakablePending = "";
     this.inCodeFence = false;
+    this.inlineCodeDelimiter = "";
     this.inThinkTag = false;
     this.sentenceIndex = 0;
     this.emittedChars = 0;
@@ -97,34 +99,36 @@ export class SentenceBuffer {
         continue;
       }
 
-      const fenceIdx = this.rawPending.indexOf("```");
-      const thinkIdx = this.rawPending.toLowerCase().indexOf("<think>");
-      let nextSpecial = -1;
-      let kind: "fence" | "think" | null = null;
-
-      if (fenceIdx !== -1 && (thinkIdx === -1 || fenceIdx < thinkIdx)) {
-        nextSpecial = fenceIdx;
-        kind = "fence";
-      } else if (thinkIdx !== -1) {
-        nextSpecial = thinkIdx;
-        kind = "think";
-      }
-
-      if (nextSpecial !== -1) {
-        const before = this.rawPending.slice(0, nextSpecial);
-        this.appendClean(before);
-        this.rawPending = this.rawPending.slice(nextSpecial + (kind === "fence" ? 3 : 7));
-        if (kind === "fence") this.inCodeFence = true;
-        else this.inThinkTag = true;
+      if (this.inlineCodeDelimiter) {
+        const closeIdx = this.rawPending.indexOf(this.inlineCodeDelimiter);
+        if (closeIdx === -1) {
+          this.rawPending = !forceEnd && this.inlineCodeDelimiter.length === 2 && this.rawPending.endsWith("`") ? "`" : "";
+          return;
+        }
+        this.rawPending = this.rawPending.slice(closeIdx + this.inlineCodeDelimiter.length);
+        this.inlineCodeDelimiter = "";
         continue;
       }
 
-      // Hold back the last 6 chars unless flushing, in case a tag/fence straddles chunk boundaries.
-      const keepTail = forceEnd ? 0 : Math.min(6, this.rawPending.length);
+      const marker = /```|``?|<think>/i.exec(this.rawPending);
+      if (marker) {
+        const token = marker[0].toLowerCase();
+        this.appendClean(this.rawPending.slice(0, marker.index));
+        this.rawPending = this.rawPending.slice(marker.index);
+        if (token.startsWith("`") && token.length < 3 && token === this.rawPending && !forceEnd) return;
+        this.rawPending = this.rawPending.slice(token.length);
+        if (token === "```") this.inCodeFence = true;
+        else if (token === "<think>") this.inThinkTag = true;
+        else this.inlineCodeDelimiter = token;
+        continue;
+      }
+
+      const suffix = this.rawPending.slice(this.rawPending.lastIndexOf("<")).toLowerCase();
+      const keepTail = suffix.startsWith("<") && "<think>".startsWith(suffix) ? suffix.length : 0;
       const safeLen = this.rawPending.length - keepTail;
-      if (safeLen <= 0) return;
       this.appendClean(this.rawPending.slice(0, safeLen));
-      this.rawPending = this.rawPending.slice(safeLen);
+      this.rawPending = forceEnd ? "" : this.rawPending.slice(safeLen);
+      return;
     }
   }
 

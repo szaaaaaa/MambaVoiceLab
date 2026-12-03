@@ -1,0 +1,25 @@
+category	keyword	text
+mixed	encoder	给我讲一下 encoder 在这里负责什么。
+mixed	encoder	这次先冻结 encoder，再训练后面的层。
+mixed	encoder	我刚才说的是 encoder，帮我查一下配置。
+mixed	encoder	换完 encoder 以后，首字延迟变了吗？
+mixed	transformer	解释一下 transformer 为什么需要位置编码。
+mixed	transformer	这个 transformer 能跑在我的显卡上吗？
+mixed	transformer	请把 transformer 的结构画出来。
+mixed	transformer	我想对比这两个 transformer 的推理速度。
+mixed	database	帮我查一下 database 的连接状态。
+mixed	database	这个 database 里的记录先别删。
+mixed	database	把识别结果存到本地 database。
+mixed	database	等一下，database 的地址我刚刚换过。
+mixed	encoder	先比较 encoder 和 decoder 的开销。
+mixed	transformer	这个 transformer 的 attention 权重怎么看？
+mixed	database	给 database 加一层 cache 会快多少？
+mixed	database	我说的是 database，不是文件夹。
+mixed	Python	用 Python 跑一遍这个评测脚本。
+mixed	Docker	检查 Docker 容器为什么退出了。
+mixed	JSON	把最后一轮转写导出成 JSON。
+mixed	WebSocket	WebSocket 断开以后，音频还有积压吗？
+mixed	PyTorch	先确认 PyTorch 有没有用到显卡。
+mixed	CUDA	CUDA 初始化这一步用了多久？
+mixed	tokenizer	这个 tokenizer 会怎么切分中文？
+mixed	Git	帮我查一下 Git 里刚才改过哪些文件。

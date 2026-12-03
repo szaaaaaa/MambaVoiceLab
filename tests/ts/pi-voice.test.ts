@@ -345,6 +345,8 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
         type: "message_update", message: {},
         assistantMessageEvent: { type: "text_delta", delta: `刚才你问的是：${repeated}。我们可以从输入讲起。` },
       }, host.ctx);
+      // Flush the remaining clause before simulating a cursor inside it.
+      ctrl.onTurnEnd({ type: "turn_end", turnIndex: 0, message: {}, outcome: "completed" }, host.ctx);
       host.setIdle(false);
       transport.emitIncoming("playback.cursor", sessionId, {
         mode: "playing", played_char_index: 16, played_duration_ms: 900,
@@ -371,6 +373,81 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     expect(outcomes.map((o) => o.cancelled)).toEqual([true, false, false, true, false]);
     expect(outcomes.map((o) => o.announced)).toEqual(["headphones", "headphones", "speakers", "speakers", "speakers"]);
     expect(outcomes[0]?.submitted).toBe(repeated);
+  });
+
+  it("keeps the backend TTS default and dispatches a short first clause without waiting for more text", async () => {
+    const transport = new FakeVoiceTransport();
+    const host = createMockPiHost();
+    const ctrl = createPiVoiceExtension({ transport, autoSpawnBackend: false })(host.api);
+    await ctrl.enable(host.ctx);
+    const init = () => transport.sent.findLast((e) => e.type === "session.init")?.payload as EventPayloadMap["session.init"];
+    expect(init().tts_engine).toBeUndefined();
+    ctrl.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+    ctrl.onMessageUpdate({
+      type: "message_update", message: {},
+      assistantMessageEvent: { type: "text_delta", delta: "我来看看报错。" },
+    }, host.ctx);
+    expect(transport.sent.filter((e) => e.type === "tts.synthesize").map((e) => (e.payload as EventPayloadMap["tts.synthesize"]).text))
+      .toEqual(["我来看看报错。"]);
+    ctrl.setTtsEngine("qwen3");
+    expect(init().tts_engine).toBe("qwen3");
+    ctrl.shutdown();
+  });
+
+  it("stops during partial speech without resubmitting control words or cancelling echo and backchannels", async () => {
+    const cases = [
+      { label: "interruption", profile: "headphones", partial: "停下", final: "停下。", at: 320, cancelAt: 320, submit: false },
+      { label: "interruption", profile: "headphones", partial: "等等", final: "等等，把端口改成 8080", at: 320, cancelAt: 320, submit: true },
+      { label: "interruption", profile: "headphones", partial: "错字", final: "继续讲缓存的实现", at: 520, cancelAt: 520, submit: true },
+      { label: "interruption", profile: "speakers", partial: "停下", final: "停下", at: 0, cancelAt: 1500, submit: false },
+      { label: "backchannel", profile: "headphones", partial: "嗯", final: "嗯", at: 520, cancelAt: null, submit: false },
+      { label: "backchannel", profile: "speakers", partial: "好的", final: "好的", at: 520, cancelAt: null, submit: false },
+      { label: "noise", profile: "speakers", partial: "暂停服务", final: "在升级前请暂停服务以防止数据丢失，然后检查日志是否有报错。", at: 520, cancelAt: null, submit: false },
+    ] as const;
+    const outcomes = [];
+    for (const item of cases) {
+      const transport = new FakeVoiceTransport();
+      const host = createMockPiHost();
+      const sessionId = "stream_replay";
+      const ctrl = createPiVoiceExtension({ transport, sessionId, autoSpawnBackend: false, playbackProfile: item.profile })(host.api);
+      await ctrl.enable(host.ctx);
+      ctrl.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+      ctrl.onMessageUpdate({
+        type: "message_update", message: {},
+        assistantMessageEvent: { type: "text_delta", delta: "在升级前请暂停服务以防止数据丢失，然后检查日志是否有报错。" },
+      }, host.ctx);
+      ctrl.onTurnEnd({ type: "turn_end", turnIndex: 0, message: {}, outcome: "completed" }, host.ctx);
+      host.setIdle(false);
+      transport.emitIncoming("playback.cursor", sessionId, {
+        mode: "playing", played_char_index: 16, played_duration_ms: 900,
+        generation_id: "assistant", turn_id: "turn_0001",
+      });
+      transport.emitIncoming("vad.start", sessionId, { vad_prob: 0.95, speech_start_pts_ms: 1000, preroll_included_ms: 300 });
+      const cancelCount = () => transport.sent.filter((e) => e.type === "generation.cancel").length;
+      if (item.at) {
+        transport.emitIncoming("asr.partial", sessionId, {
+          text: item.partial, stability: 0, audio_pts_ms: 1000 + item.at, compute_ms: 5,
+        });
+      }
+      const early = cancelCount() > 0;
+      transport.emitIncoming("vad.end", sessionId, {
+        vad_prob: 0, silence_start_pts_ms: 1540, speech_duration_ms: 540,
+      });
+      transport.emitIncoming("asr.final", sessionId, {
+        text: item.final, audio_start_pts_ms: 1000, audio_end_pts_ms: 1540, compute_ms: 10,
+      });
+      outcomes.push({ label: item.label, cancelled: cancelCount() > 0, count: cancelCount(),
+        aborts: host.abortMock.mock.calls.length, stopMs: early ? item.at : cancelCount() ? 1500 : null,
+        submitted: host.sentUserMessages.map((m) => m.content),
+        resumed: transport.sent.some((e) => e.type === "audio.control" && (e.payload as EventPayloadMap["audio.control"]).action === "resume") });
+      ctrl.shutdown();
+    }
+    if (process.env.VOICE_AGENT_REPLAY_REPORT === "1") console.log(`BARGE_REPLAY ${JSON.stringify(outcomes)}`);
+    expect(outcomes.map((o) => o.stopMs)).toEqual(cases.map((item) => item.cancelAt));
+    expect(outcomes.map((o) => o.count)).toEqual([1, 1, 1, 1, 0, 0, 0]);
+    expect(outcomes.map((o) => o.aborts)).toEqual([1, 1, 1, 1, 0, 0, 0]);
+    expect(outcomes.map((o) => o.submitted)).toEqual(cases.map((item) => item.submit ? [item.final] : []));
+    expect(outcomes.slice(4).map((o) => o.resumed)).toEqual([true, true, true]);
   });
 
   it("does not restart playback from later text in a stopped reply", async () => {

@@ -18,7 +18,14 @@ export interface HealthSnapshot {
   vram: { device: string; allocated_mb: number; reserved_mb: number; total_mb: number };
   models: {
     vad?: { backend: string };
-    asr: { model_id: string; backend?: string; checkpoint: string | null; active_id?: string };
+    asr: {
+      model_id: string;
+      backend?: string;
+      engine?: string;
+      available_engines?: string[];
+      checkpoint: string | null;
+      active_id?: string;
+    };
     turn_adapter: { version: string; params: number; strategy?: string; active_id?: string };
     tts: { model_id: string; backend?: string; engine?: string; sample_rate: number; active_id?: string };
   };

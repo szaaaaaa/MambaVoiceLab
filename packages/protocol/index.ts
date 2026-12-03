@@ -62,6 +62,7 @@ export interface EventPayloadMap {
     input_device?: number | string | null;
     output_device?: number | string | null;
     turn_strategy?: string;
+    asr_engine?: string;
     tts_engine?: string;
     asr_checkpoint?: string | null;
     tts_checkpoint?: string | null;
@@ -104,6 +105,7 @@ export interface EventPayloadMap {
     text: string;
     stability: number;
     audio_pts_ms: number;
+    speech_duration_ms?: number;
     compute_ms: number;
   };
   "asr.final": {
@@ -227,6 +229,7 @@ export interface RegistrySnapshotResponse {
   active: Record<string, string | null>;
   active_ids: Record<string, string>;
   turn_strategy: string;
+  asr_engine?: string;
   tts_engine: string;
   checkpoints: RegistryCheckpointEntry[];
   models: Record<string, unknown>;

@@ -36,6 +36,7 @@ export interface TurnObservation {
   transcript: string;
   adapter?: TurnAdapterProbabilities | null;
   rmsDb?: number;
+  streamingPartial?: boolean;
 }
 
 export interface TurnDecision {
@@ -94,23 +95,14 @@ const RESUME_INTERJECTION_PHRASES = new Set([
   "算了你继续",
 ]);
 
-const INTERRUPT_CUES = [
-  "wait",
-  "stop",
-  "hold on",
-  "hang on",
-  "actually",
-  "never mind",
-  "cancel",
-  "change that",
-  "no no",
-  "等一下",
-  "等等",
-  "停",
-  "先别说",
-  "改一下",
-  "换个",
-];
+// Keep pure stop and hesitation vocabulary in sync with inference/server.py.
+const PURE_STOP = new Set([
+  "停", "停停", "停下", "停一下", "停止", "暂停", "别说了", "先别说", "闭嘴", "算了", "取消",
+  "stop", "cancel", "shut up", "never mind",
+]);
+const EN_INTERRUPT_PREFIX = /^(?:wait|stop|hold on|hang on|actually|never mind|cancel|change that|no no|shut up)\b/;
+const ZH_INTERRUPT_PREFIX = /^(?:(?:停|停下|停一下|停止|暂停)(?=$|[\s\p{P}])|别说了|先别说|闭嘴|等等|等一下|改一下|换个|取消)/u;
+const ZH_HOLD_SUFFIXES = ["那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃"];
 
 const HOLD_TRAILING_WORDS = new Set([
   "um",
@@ -128,11 +120,6 @@ const HOLD_TRAILING_WORDS = new Set([
   "to",
   "of",
   "that",
-  "嗯",
-  "那个",
-  "然后",
-  "就是",
-  "但是",
 ]);
 
 function normalizeText(text: string): string {
@@ -140,22 +127,33 @@ function normalizeText(text: string): string {
     .trim()
     .toLowerCase()
     .replace(/[.,!?;:。！？，、；：]+$/g, "")
+    .trimEnd()
     .replace(/\s+/g, " ");
 }
 
 function looksIncompleteHold(transcript: string): boolean {
   const trimmed = transcript.trim();
   if (!trimmed) return false;
-  if (/(\.\.\.|……|[,，、\-—])$/.test(trimmed)) return true;
-  const words = normalizeText(trimmed).split(" ").filter(Boolean);
-  const last = words[words.length - 1];
-  return last !== undefined && HOLD_TRAILING_WORDS.has(last);
+  if (/(\.\.\.|…|[,，、\-—])$/.test(trimmed)) return true;
+  const norm = normalizeText(trimmed);
+  const last = norm.split(" ").at(-1);
+  return ZH_HOLD_SUFFIXES.some((suffix) => norm.endsWith(suffix)) || (last !== undefined && HOLD_TRAILING_WORDS.has(last));
+}
+
+export function isPureStopCommand(transcript: string): boolean {
+  const words = transcript.toLowerCase().replace(/\p{P}+/gu, " ").trim().replace(/\s+/g, " ");
+  const zh = words.replace(/ /g, "").replace(/^[嗯呃哦]+|[啊呀吧啦呢哦嗯呃]+$/g, "");
+  return PURE_STOP.has(words) || PURE_STOP.has(zh);
 }
 
 export function hasInterruptCue(transcript: string): boolean {
   const norm = normalizeText(transcript);
-  if (!norm) return false;
-  return INTERRUPT_CUES.some((cue) => norm === cue || norm.startsWith(`${cue} `) || norm.includes(cue));
+  return !RESUME_INTERJECTION_PHRASES.has(norm)
+    && (isPureStopCommand(norm) || EN_INTERRUPT_PREFIX.test(norm) || ZH_INTERRUPT_PREFIX.test(norm));
+}
+
+function countEffectiveUnits(text: string): number {
+  return text.match(/\p{Script=Han}|[\p{Script=Latin}\p{N}]+(?:['’-][\p{Script=Latin}\p{N}]+)*/gu)?.length ?? 0;
 }
 
 export class HybridTurnManager {
@@ -196,7 +194,8 @@ export class HybridTurnManager {
 
   private evaluateDuringPlayback(obs: TurnObservation): TurnDecision {
     const norm = normalizeText(obs.transcript);
-    const adapter = obs.adapter;
+    // Never apply the uncalibrated adapter to streaming microphone decisions.
+    const adapter = obs.streamingPartial ? null : obs.adapter;
 
     // Very short burst with no recognizable speech and low floor-taking probability -> ambient noise.
     if (
@@ -277,14 +276,17 @@ export class HybridTurnManager {
       }
     }
 
-    // Sustained intelligible speech during playback indicates a genuine interruption.
-    const wordCount = norm ? norm.split(" ").filter(Boolean).length : 0;
-    if (wordCount >= 3 || (obs.speechDurationMs > this.backchannelMaxDurationMs && norm.length > 0)) {
+    // Partials only get here after lexical cues and backchannels have been checked.
+    const units = countEffectiveUnits(norm);
+    const sustained = obs.streamingPartial
+      ? obs.vadInSpeech && obs.speechDurationMs >= 500 && !RESUME_INTERJECTION_PHRASES.has(norm)
+      : units >= 4 || obs.speechDurationMs > this.backchannelMaxDurationMs;
+    if (units > 0 && sustained) {
       return {
         event: "INTERRUPTION",
         confidence: 0.82,
         source: "sustained_speech",
-        reason: `Sustained user utterance (${obs.speechDurationMs}ms, ${wordCount} words) during playback`,
+        reason: `Sustained user utterance (${obs.speechDurationMs}ms, ${units} units) during playback`,
       };
     }
 
@@ -347,47 +349,35 @@ export class HybridTurnManager {
       };
     }
 
-    if (this.strategy === "smart_turn") {
-      const targetSilence = incomplete ? this.conservativeSilenceTimeoutMs : 450;
-      return obs.silenceDurationMs >= targetSilence
-        ? { event: "EOT", confidence: 0.82, source: "smart_turn", reason: "Syntactic & pause heuristic satisfied" }
-        : { event: "HOLD", confidence: 0.78, source: "smart_turn", reason: "Mid-sentence hold detected" };
+    if (incomplete) {
+      return { event: "HOLD", confidence: 0.78, source: "text_hold", reason: "Holding for unfinished clause" };
     }
 
     const adapter = obs.adapter;
     if (adapter && (this.strategy === "adapter" || this.strategy === "hybrid")) {
-      const effectiveThreshold = this.strategy === "hybrid" && incomplete ? Math.min(0.92, this.eotThreshold + 0.14) : this.eotThreshold;
-      if (adapter.pCompletion >= effectiveThreshold && obs.silenceDurationMs >= 160) {
+      if (adapter.pCompletion >= this.eotThreshold && obs.silenceDurationMs >= 160) {
         return {
           event: "EOT",
           confidence: adapter.pCompletion,
           source: this.strategy === "hybrid" ? "hybrid_adapter" : "turn_adapter",
-          reason: `pCompletion=${adapter.pCompletion.toFixed(2)} >= ${effectiveThreshold.toFixed(2)}`,
+          reason: `pCompletion=${adapter.pCompletion.toFixed(2)} >= ${this.eotThreshold.toFixed(2)}`,
         };
       }
-      return {
-        event: "HOLD",
-        confidence: 1 - adapter.pCompletion,
-        source: this.strategy === "hybrid" ? "hybrid_adapter" : "turn_adapter",
-        reason: incomplete ? "Mid-utterance hesitation pause" : "Adapter predicts user may continue",
-      };
     }
 
-    // Hybrid fallback when adapter is not loaded yet.
-    const requiredSilence = incomplete ? this.conservativeSilenceTimeoutMs : this.fixedSilenceMs;
-    if (obs.silenceDurationMs >= requiredSilence) {
+    if (obs.silenceDurationMs >= 420) {
       return {
         event: "EOT",
         confidence: 0.78,
         source: "hybrid_fallback",
-        reason: `Fallback silence threshold met (${obs.silenceDurationMs}ms)`,
+        reason: `Complete transcript and ${obs.silenceDurationMs}ms of silence`,
       };
     }
     return {
       event: "HOLD",
       confidence: 0.72,
       source: "hybrid_fallback",
-      reason: incomplete ? "Holding for unfinished clause" : "Awaiting end-of-turn pause",
+      reason: "Awaiting end-of-turn pause",
     };
   }
 }

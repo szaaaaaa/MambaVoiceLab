@@ -47,6 +47,7 @@ async function startBackend(loadHeavy = heavyModelsEnabled) {
   const pythonExe = path.join(ROOT_DIR, ".venv", "Scripts", "python.exe");
   const cmd = fs.existsSync(pythonExe) ? pythonExe : "python";
   const hfCache = path.join(ROOT_DIR, "models", "hf_cache");
+  const modelCache = path.join(ROOT_DIR, "models", "cache");
 
   backendProc = spawn(
     cmd,
@@ -57,7 +58,12 @@ async function startBackend(loadHeavy = heavyModelsEnabled) {
       windowsHide: true,
       env: {
         ...process.env,
-        HF_HOME: process.env.HF_HOME || hfCache,
+        HF_HOME: hfCache,
+        HUGGINGFACE_HUB_CACHE: path.join(hfCache, "hub"),
+        HF_DATASETS_CACHE: path.join(hfCache, "datasets"),
+        TORCH_HOME: path.join(modelCache, "torch"),
+        NEMO_CACHE_DIR: path.join(modelCache, "nemo"),
+        XDG_CACHE_HOME: modelCache,
         VOICE_AGENT_WS_HOST: HOST,
         VOICE_AGENT_WS_PORT: String(PORT),
         VOICE_AGENT_LOAD_HEAVY_MODELS: heavyModelsEnabled ? "1" : "0",

@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
 import numpy as np
-import torch
 
-from inference.model_hub import resolve_local_hf_snapshot, should_load_heavy_models
+from inference.model_hub import HF_LOAD_LOCK, resolve_local_hf_snapshot, should_load_heavy_models
 from inference.tts.base import TTSChunk
 
 logger = logging.getLogger(__name__)
@@ -33,23 +33,37 @@ class Qwen3StreamingTTS:
         chunk_ms: int = 120,
         device: str | None = None,
         load_heavy_model: bool = False,
+        defer_heavy_load: bool = False,
     ) -> None:
         self.model_id = os.getenv("VOICE_AGENT_HF_TTS_MODEL") or model_id
         self.sample_rate = sample_rate
         self.chunk_samples = int(sample_rate * chunk_ms / 1000)
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self._device_arg = device
+        self._resolved_device: str | None = device
         self.checkpoint_path: str | None = None
         self.force_fast_mode: bool = False
         self._model: Any = None
+        self._load_lock = threading.Lock()
 
-        if should_load_heavy_models(load_heavy_model):
+        if not defer_heavy_load and should_load_heavy_models(load_heavy_model):
             self._try_load_qwen3(self.model_id)
+
+    @property
+    def device(self) -> str:
+        if self._resolved_device is None:
+            import torch
+
+            self._resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
+        return self._resolved_device
 
     def ensure_loaded(self) -> bool:
         if self._model is not None:
             return True
-        self._try_load_qwen3(self.model_id)
-        return self._model is not None
+        with self._load_lock:
+            if self._model is not None:
+                return True
+            self._try_load_qwen3(self.model_id)
+            return self._model is not None
 
     def _try_load_qwen3(self, model_ref: str) -> None:
         resolved_ref, is_local = resolve_local_hf_snapshot(model_ref)
@@ -57,24 +71,26 @@ class Qwen3StreamingTTS:
             os.environ.setdefault("HF_HUB_OFFLINE", "1")
             os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
         try:
+            import torch
             from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
             dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
-            try:
-                self._model = Qwen3TTSModel.from_pretrained(
-                    resolved_ref,
-                    dtype=dtype,
-                    device_map=self.device,
-                    attn_implementation="sdpa",
-                    local_files_only=is_local,
-                )
-            except TypeError:
-                self._model = Qwen3TTSModel.from_pretrained(
-                    resolved_ref,
-                    dtype=dtype,
-                    device_map=self.device,
-                    local_files_only=is_local,
-                )
+            with HF_LOAD_LOCK:
+                try:
+                    self._model = Qwen3TTSModel.from_pretrained(
+                        resolved_ref,
+                        dtype=dtype,
+                        device_map=self.device,
+                        attn_implementation="sdpa",
+                        local_files_only=is_local,
+                    )
+                except TypeError:
+                    self._model = Qwen3TTSModel.from_pretrained(
+                        resolved_ref,
+                        dtype=dtype,
+                        device_map=self.device,
+                        local_files_only=is_local,
+                    )
         except Exception as exc:
             logger.warning("Failed to load Qwen3-TTS from %s: %s", resolved_ref, exc)
             self._model = None
@@ -82,6 +98,8 @@ class Qwen3StreamingTTS:
     def load_checkpoint(self, checkpoint_path: str | None) -> None:
         self.checkpoint_path = checkpoint_path
         if checkpoint_path and self._model is not None and os.path.exists(checkpoint_path):
+            import torch
+
             state = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
             self._model.load_state_dict(state, strict=False)
 
@@ -139,6 +157,8 @@ class Qwen3StreamingTTS:
         language = os.getenv("VOICE_AGENT_TTS_LANGUAGE", "Chinese")
         # 12.5 Hz codec (~12.5 tokens/sec); cap max_new_tokens so missed EOS never stalls the queue.
         max_new_tokens = max(96, min(400, len(text) * 8 + 48))
+        import torch
+
         with torch.no_grad():
             if hasattr(self._model, "generate_custom_voice"):
                 wavs, sr = self._model.generate_custom_voice(

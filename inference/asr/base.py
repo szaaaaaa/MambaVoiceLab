@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import numpy as np
-import torch
+
+if TYPE_CHECKING:
+    import torch
 
 FeatureSource = Literal["asr_encoder", "acoustic_logmel"]
 
@@ -24,9 +26,10 @@ class StreamingEncoderCache:
 class ASRStepOutput:
     partial_text: str
     is_final: bool
-    encoder_taps: torch.Tensor | None  # Shape: (1, frames, dim) or (1, taps, frames, dim), causal
+    encoder_taps: Any  # Shape: (1, frames, dim) or (1, taps, frames, dim), causal tensor or ndarray
     compute_time_ms: float
     feature_source: FeatureSource = "asr_encoder"
+    partial_stability: float | None = None  # None means no fresh hypothesis on this step.
 
 
 class StreamingASRBackend(Protocol):
@@ -43,6 +46,7 @@ class StreamingASRBackend(Protocol):
         is_speech: bool,
         extract_features: bool = True,
         realtime: bool = False,
+        speech_frame: bool | None = None,
     ) -> ASRStepOutput: ...
 
     def finalize_utterance(self, session_id: str) -> ASRStepOutput: ...

@@ -9,19 +9,30 @@ import json
 import logging
 import os
 import random
+import sys
+import threading
 import time
 import wave
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 import yaml
 
 from evaluation.asr.metrics import evaluate_asr_predictions
-from inference.asr.nemotron_streaming import NemotronStreamingASR, StreamingVAD
+from inference.asr.nemotron_streaming import (
+    QWEN3_ASR_0_6B_MODEL,
+    VALID_ASR_ENGINES,
+    WHISPER_LARGE_V3_TURBO_MODEL,
+    NemotronStreamingASR,
+    StreamingVAD,
+    available_asr_engines,
+    is_hf_model_cached,
+    resolve_sensevoice_dir,
+)
 from inference.model_hub import REPO_ROOT, should_load_heavy_models
 from inference.tts.qwen3_tts import Qwen3StreamingTTS
 from inference.turn_adapter.predictor import TurnAdapterPredictor
@@ -32,6 +43,13 @@ logger = logging.getLogger(__name__)
 VALID_TURN_STRATEGIES = ("fixed_silence", "vad_only", "smart_turn", "adapter", "hybrid")
 VALID_TTS_ENGINES = ("melo", "qwen3", "fast")
 VALID_CHECKPOINT_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".nemo", ".bin")
+ASR_CHECKPOINT_TO_ENGINE: dict[str, str] = {
+    "asr-base-default": "whisper_base",
+    "asr-whisper-large-v3-turbo": "whisper_turbo",
+    "asr-qwen3-0.6b": "qwen3_asr",
+    "asr-sensevoice-onnx": "sensevoice",
+}
+ASR_ENGINE_TO_CHECKPOINT: dict[str, str] = {v: k for k, v in ASR_CHECKPOINT_TO_ENGINE.items()}
 
 
 def pcm16_to_wav_bytes(pcm16: np.ndarray, sample_rate: int) -> bytes:
@@ -102,23 +120,64 @@ class InferenceRuntimeManager:
         self.turn_strategy = str(turn_cfg.get("strategy", "hybrid"))
         self.tts_engine = "qwen3"
 
-        self.vad = StreamingVAD(sample_rate=16000)
-        self.asr = NemotronStreamingASR(
-            model_id=str(asr_cfg.get("model_id", "nvidia/nemotron-speech-streaming-en-0.6b")),
-            chunk_size_ms=int(asr_cfg.get("chunk_size_ms", 80)),
-            preroll_ms=int(self.config.get("audio", {}).get("preroll_buffer_ms", 300)),
+        heavy_mode = should_load_heavy_models()
+        default_engine = os.getenv("VOICE_AGENT_DEFAULT_TTS_ENGINE", "").strip().lower()
+        explicit_asr_engine = (os.getenv("VOICE_AGENT_ASR_ENGINE") or "").strip().lower()
+        use_onnx_fast_start = (
+            heavy_mode
+            and default_engine != "qwen3"
+            and self._resolve_melo_tts_dir().is_dir()
+        )
+        startup_asr_engine: str | None = (
+            explicit_asr_engine
+            if explicit_asr_engine in VALID_ASR_ENGINES
+            else ("sensevoice" if (heavy_mode and resolve_sensevoice_dir() is not None) else None)
         )
         default_adapter = turn_cfg.get("adapter_checkpoint")
-        self.turn_adapter = TurnAdapterPredictor(checkpoint_path=default_adapter)
-        self.tts = Qwen3StreamingTTS(
-            model_id=str(tts_cfg.get("model_id", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")),
-            sample_rate=int(self.config.get("audio", {}).get("output_sample_rate", 24000)),
-        )
         self.melo_tts: Any = None
-        if should_load_heavy_models() or os.getenv("VOICE_AGENT_LOAD_MELO_TTS") == "1":
-            self._try_load_melo_tts()
 
-        default_engine = os.getenv("VOICE_AGENT_DEFAULT_TTS_ENGINE", "").strip().lower()
+        if use_onnx_fast_start:
+            # Boot lightweight ONNX VAD + TurnGRU immediately, and load SenseVoice + MeloTTS ONNX in parallel.
+            self.vad = StreamingVAD(sample_rate=16000)
+            self.turn_adapter = TurnAdapterPredictor(
+                checkpoint_path=default_adapter,
+                prefer_onnx=True,
+            )
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="onnx-boot") as pool:
+                f_asr = pool.submit(
+                    NemotronStreamingASR,
+                    str(asr_cfg.get("model_id", "openai/whisper-base")),
+                    chunk_size_ms=int(asr_cfg.get("chunk_size_ms", 80)),
+                    preroll_ms=int(self.config.get("audio", {}).get("preroll_buffer_ms", 300)),
+                    asr_engine=startup_asr_engine,
+                )
+                f_melo = pool.submit(self._try_load_melo_tts)
+                self.asr = f_asr.result()
+                f_melo.result()
+            self.tts = Qwen3StreamingTTS(
+                model_id=str(tts_cfg.get("model_id", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")),
+                sample_rate=int(self.config.get("audio", {}).get("output_sample_rate", 24000)),
+                defer_heavy_load=True,
+            )
+        else:
+            self.vad = StreamingVAD(sample_rate=16000)
+            self.asr = NemotronStreamingASR(
+                model_id=str(asr_cfg.get("model_id", "openai/whisper-base")),
+                chunk_size_ms=int(asr_cfg.get("chunk_size_ms", 80)),
+                preroll_ms=int(self.config.get("audio", {}).get("preroll_buffer_ms", 300)),
+                asr_engine=startup_asr_engine,
+            )
+            self.turn_adapter = TurnAdapterPredictor(
+                checkpoint_path=default_adapter,
+                prefer_onnx=heavy_mode,
+            )
+            self.tts = Qwen3StreamingTTS(
+                model_id=str(tts_cfg.get("model_id", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")),
+                sample_rate=int(self.config.get("audio", {}).get("output_sample_rate", 24000)),
+            )
+            if heavy_mode or os.getenv("VOICE_AGENT_LOAD_MELO_TTS") == "1":
+                self._try_load_melo_tts()
+
         if default_engine in ("qwen3", "melo", "fast"):
             self.tts_engine = "melo" if default_engine == "fast" else default_engine
         elif self.melo_tts is not None:
@@ -127,7 +186,7 @@ class InferenceRuntimeManager:
             self.tts_engine = "qwen3"
 
         self.active_ids: dict[str, str] = {
-            "asr": "asr-base-default",
+            "asr": ASR_ENGINE_TO_CHECKPOINT.get(self.asr.asr_engine, "asr-base-default"),
             "turn_adapter": (
                 "turn_gru_2x128_v1"
                 if default_adapter and Path(str(default_adapter)).exists()
@@ -136,9 +195,21 @@ class InferenceRuntimeManager:
             "tts": "tts-melo-onnx" if self.tts_engine == "melo" and self.melo_tts is not None else "tts-qwen3-default",
         }
         self.sessions: dict[str, SessionRuntimeState] = {}
+        self._preload_stop = threading.Event()
+        self._preload_lock = threading.Lock()
+        self._preload_started = False
+        self._preload_states: dict[str, str] = {}
+        self._preload_threads: list[threading.Thread] = []
+
+    @staticmethod
+    def _resolve_melo_tts_dir() -> Path:
+        return Path(
+            os.getenv("VOICE_AGENT_MELO_TTS_DIR")
+            or (REPO_ROOT / "models" / "tts" / "onnx" / "vits-melo-tts-zh_en")
+        )
 
     def _try_load_melo_tts(self) -> None:
-        model_dir = Path(os.getenv("VOICE_AGENT_MELO_TTS_DIR") or (REPO_ROOT / "models" / "tts" / "onnx" / "vits-melo-tts-zh_en"))
+        model_dir = self._resolve_melo_tts_dir()
         if not model_dir.is_dir():
             return
         try:
@@ -148,6 +219,103 @@ class InferenceRuntimeManager:
         except Exception as exc:
             logger.warning("Failed to load SherpaOnnx MeloTTS from %s: %s", model_dir, exc)
             self.melo_tts = None
+
+    def start_background_preload(self) -> dict[str, str]:
+        """Preloads heavy GPU/CPU-cached models in parallel daemon threads after ONNX startup."""
+        if not should_load_heavy_models() or os.getenv("VOICE_AGENT_PRELOAD_HEAVY_MODELS") == "0":
+            return self.preload_status()
+        with self._preload_lock:
+            if self._preload_started:
+                return dict(self._preload_states)
+            self._preload_started = True
+            self._preload_stop.clear()
+
+            tasks: list[tuple[str, Any]] = []
+            if self.tts._model is None and is_hf_model_cached(self.tts.model_id):
+                self._preload_states["qwen3_tts"] = "pending"
+                tasks.append(("qwen3_tts", self._preload_qwen3_tts))
+            elif self.tts._model is not None:
+                self._preload_states["qwen3_tts"] = "ready"
+
+            if self.asr.asr_engine != "qwen3_asr" and is_hf_model_cached(QWEN3_ASR_0_6B_MODEL):
+                self._preload_states["qwen3_asr"] = "pending"
+                tasks.append(("qwen3_asr", lambda: self._preload_asr_engine("qwen3_asr")))
+
+            if self.asr.asr_engine != "whisper_turbo" and is_hf_model_cached(WHISPER_LARGE_V3_TURBO_MODEL):
+                self._preload_states["whisper_turbo"] = "pending"
+                tasks.append(("whisper_turbo", lambda: self._preload_asr_engine("whisper_turbo")))
+
+            if not tasks:
+                return dict(self._preload_states)
+
+            def _coordinate() -> None:
+                if self._preload_stop.is_set():
+                    return
+                # Pre-import PyTorch & transformers lazy symbols once to avoid cross-thread import races.
+                try:
+                    import torch  # noqa: F401
+                    from transformers import (  # type: ignore[import-untyped]  # noqa: F401
+                        AutoConfig,
+                        AutoModel,
+                        AutoModelForSpeechSeq2Seq,
+                        AutoProcessor,
+                    )
+                except Exception as exc:
+                    logger.warning("Background preload import warmup warning: %s", exc)
+                if self._preload_stop.is_set():
+                    return
+                with ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="preload") as pool:
+                    futures = [pool.submit(fn) for _, fn in tasks]
+                    for fut in futures:
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            logger.warning("Background preload worker error: %s", exc)
+
+            coord = threading.Thread(target=_coordinate, name="preload-coordinator", daemon=True)
+            self._preload_threads = [coord]
+            coord.start()
+            return dict(self._preload_states)
+
+    def wait_background_preload(self, timeout: float | None = None) -> dict[str, str]:
+        for t in list(self._preload_threads):
+            t.join(timeout=timeout)
+        return self.preload_status()
+
+    def _preload_qwen3_tts(self) -> None:
+        if self._preload_stop.is_set():
+            return
+        with self._preload_lock:
+            self._preload_states["qwen3_tts"] = "loading"
+        try:
+            ok = self.tts.ensure_loaded()
+            with self._preload_lock:
+                self._preload_states["qwen3_tts"] = "ready" if ok else "failed"
+        except Exception as exc:
+            logger.warning("Background preload failed for qwen3_tts: %s", exc)
+            with self._preload_lock:
+                self._preload_states["qwen3_tts"] = "failed"
+
+    def _preload_asr_engine(self, engine: str) -> None:
+        if self._preload_stop.is_set():
+            return
+        with self._preload_lock:
+            self._preload_states[engine] = "loading"
+        try:
+            ok = self.asr.preload_backend(engine, stop_event=self._preload_stop)
+            with self._preload_lock:
+                self._preload_states[engine] = "ready" if ok else "skipped"
+        except Exception as exc:
+            logger.warning("Background preload failed for %s: %s", engine, exc)
+            with self._preload_lock:
+                self._preload_states[engine] = "failed"
+
+    def stop_background_preload(self) -> None:
+        self._preload_stop.set()
+
+    def preload_status(self) -> dict[str, str]:
+        with self._preload_lock:
+            return dict(self._preload_states)
 
     @property
     def active_tts(self) -> Any:
@@ -210,6 +378,19 @@ class InferenceRuntimeManager:
         self.turn_strategy = strategy
         return self.turn_strategy
 
+    def set_asr_engine(self, engine: str) -> str:
+        normalized = engine.strip().lower()
+        if normalized not in VALID_ASR_ENGINES:
+            raise ValueError(f"Invalid asr engine '{engine}'. Expected one of {VALID_ASR_ENGINES}")
+        load_weights = should_load_heavy_models()
+        if self.asr.asr_engine != normalized or (load_weights and not self.asr._has_loaded_backend):
+            try:
+                self.asr.switch_backend(normalized, load_weights=load_weights)
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from exc
+        self.active_ids["asr"] = ASR_ENGINE_TO_CHECKPOINT[normalized]
+        return self.asr.asr_engine
+
     def set_tts_engine(self, engine: str) -> str:
         if engine not in VALID_TTS_ENGINES:
             raise ValueError(f"Invalid tts engine '{engine}'. Expected one of {VALID_TTS_ENGINES}")
@@ -247,17 +428,51 @@ class InferenceRuntimeManager:
         """Returns deduplicated builtin + registered checkpoints for Workbench hot-swap."""
         entries: dict[tuple[str, str], dict[str, Any]] = {}
 
+        avail_asr = available_asr_engines()
         builtins: list[dict[str, Any]] = [
             {
                 "checkpoint_id": "asr-base-default",
                 "model_type": "asr",
                 "path": None,
-                "label": f"ASR Pretrained ({self.asr.active_backend})",
+                "label": "Whisper base (Baseline)",
                 "experiment_id": "ASR-A0",
                 "metrics": {},
-                "promoted": True,
+                "promoted": "whisper_base" in avail_asr,
                 "builtin": True,
-                "notes": "Base pretrained streaming ASR backend",
+                "notes": "openai/whisper-base streaming ASR baseline",
+            },
+            {
+                "checkpoint_id": "asr-qwen3-0.6b",
+                "model_type": "asr",
+                "path": None,
+                "label": "Qwen3-ASR 0.6B",
+                "experiment_id": "ASR-QWEN3",
+                "metrics": {},
+                "promoted": "qwen3_asr" in avail_asr,
+                "builtin": True,
+                "notes": "Qwen/Qwen3-ASR-0.6B BF16 multilingual Chinese/English ASR",
+            },
+            {
+                "checkpoint_id": "asr-whisper-large-v3-turbo",
+                "model_type": "asr",
+                "path": None,
+                "label": "Whisper large-v3-turbo",
+                "experiment_id": "ASR-TURBO",
+                "metrics": {},
+                "promoted": "whisper_turbo" in avail_asr,
+                "builtin": True,
+                "notes": "openai/whisper-large-v3-turbo BF16 high-accuracy multilingual ASR",
+            },
+            {
+                "checkpoint_id": "asr-sensevoice-onnx",
+                "model_type": "asr",
+                "path": None,
+                "label": "SenseVoice-Small (ONNX)",
+                "experiment_id": "ASR-SENSEVOICE",
+                "metrics": {},
+                "promoted": "sensevoice" in avail_asr,
+                "builtin": True,
+                "notes": "Sherpa-ONNX SenseVoice-Small zero-VRAM CPU multilingual ASR",
             },
             {
                 "checkpoint_id": "turn-gru-untrained",
@@ -368,6 +583,7 @@ class InferenceRuntimeManager:
             },
             "active_ids": dict(self.active_ids),
             "turn_strategy": self.turn_strategy,
+            "asr_engine": self.asr.asr_engine,
             "tts_engine": self.tts_engine,
             "checkpoints": list(entries.values()),
             "models": self.models_info(),
@@ -380,9 +596,12 @@ class InferenceRuntimeManager:
         *,
         checkpoint_path: str | None = None,
     ) -> dict[str, Any]:
-        """Hot-swaps a model checkpoint, turn strategy, or TTS engine with rollback on failure."""
+        """Hot-swaps a model checkpoint, turn strategy, ASR engine, or TTS engine with rollback on failure."""
         if task == "turn_strategy":
             self.set_turn_strategy(checkpoint_id)
+            return self.list_registry()
+        if task == "asr_engine":
+            self.set_asr_engine(checkpoint_id)
             return self.list_registry()
         if task == "tts_engine":
             self.set_tts_engine(checkpoint_id)
@@ -409,21 +628,32 @@ class InferenceRuntimeManager:
             if task == "turn_adapter"
             else self.tts.checkpoint_path
         )
+        prev_asr_engine = self.asr.asr_engine
         prev_engine = self.tts_engine
 
         try:
-            if task == "tts":
+            if task == "asr" and target_path is None and checkpoint_id in ASR_CHECKPOINT_TO_ENGINE:
+                self.set_asr_engine(ASR_CHECKPOINT_TO_ENGINE[checkpoint_id])
+            elif task == "tts":
                 if checkpoint_id == "tts-melo-onnx":
                     self.set_tts_engine("melo")
                 elif checkpoint_id == "tts-fast-harmonic":
                     self.set_tts_engine("fast")
                 else:
                     self.set_tts_engine("qwen3")
-            self.switch_model(task, target_path)
+                self.switch_model(task, target_path)
+            else:
+                self.switch_model(task, target_path)
             self.active_ids[task] = checkpoint_id
         except Exception:
             # Roll back cleanly so live sessions stay healthy.
-            self.set_tts_engine(prev_engine)
+            if task == "asr" and self.asr.asr_engine != prev_asr_engine:
+                try:
+                    self.set_asr_engine(prev_asr_engine)
+                except Exception:
+                    pass
+            if task == "tts":
+                self.set_tts_engine(prev_engine)
             if prev_path is None or Path(prev_path).exists():
                 self.switch_model(task, prev_path)
             raise
@@ -448,6 +678,7 @@ class InferenceRuntimeManager:
         chosen = checkpoint_ids or list(reg_map.keys())[:2]
         audio_dur_s = max(1e-3, pcm_16k.size / 16000.0)
 
+        prev_engine = self.asr.asr_engine
         prev_path = self.asr.checkpoint_path
         prev_id = self.active_ids.get("asr", "asr-base-default")
         results: list[dict[str, Any]] = []
@@ -456,6 +687,8 @@ class InferenceRuntimeManager:
                 meta = reg_map.get(cid)
                 if meta is None:
                     raise ValueError(f"Unknown ASR checkpoint_id: {cid}")
+                if cid in ASR_CHECKPOINT_TO_ENGINE and meta["path"] is None:
+                    self.set_asr_engine(ASR_CHECKPOINT_TO_ENGINE[cid])
                 self.asr.load_checkpoint(meta["path"])
                 sess_id = f"__ab_asr_{idx}_{time.time_ns()}"
                 t0 = time.perf_counter()
@@ -485,6 +718,11 @@ class InferenceRuntimeManager:
                     }
                 )
         finally:
+            if self.asr.asr_engine != prev_engine:
+                try:
+                    self.set_asr_engine(prev_engine)
+                except Exception:
+                    pass
             self.asr.load_checkpoint(prev_path)
             self.active_ids["asr"] = prev_id
 
@@ -661,17 +899,18 @@ class InferenceRuntimeManager:
         return {"experiments_dir": self.experiments_dir.as_posix(), "reports": reports}
 
     def vram_telemetry(self) -> dict[str, Any]:
-        if torch.cuda.is_available():
-            allocated_mb = round(torch.cuda.memory_allocated() / (1024 * 1024), 1)
-            reserved_mb = round(torch.cuda.memory_reserved() / (1024 * 1024), 1)
-            total_mb = round(torch.cuda.get_device_properties(0).total_memory / (1024 * 1024), 1)
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None and torch_mod.cuda.is_available():
+            allocated_mb = round(torch_mod.cuda.memory_allocated() / (1024 * 1024), 1)
+            reserved_mb = round(torch_mod.cuda.memory_reserved() / (1024 * 1024), 1)
+            total_mb = round(torch_mod.cuda.get_device_properties(0).total_memory / (1024 * 1024), 1)
             return {
-                "device": torch.cuda.get_device_name(0),
+                "device": torch_mod.cuda.get_device_name(0),
                 "allocated_mb": allocated_mb,
                 "reserved_mb": reserved_mb,
                 "total_mb": total_mb,
             }
-        return {"device": "cpu", "allocated_mb": 0.0, "reserved_mb": 0.0, "total_mb": 0.0}
+        return {"device": "onnx-cpu", "allocated_mb": 0.0, "reserved_mb": 0.0, "total_mb": 0.0}
 
     def models_info(self) -> dict[str, Any]:
         if self.tts_engine in ("melo", "fast") and self.melo_tts is not None:
@@ -683,10 +922,16 @@ class InferenceRuntimeManager:
         else:
             tts_backend = "offline-harmonic"
 
+        available_asr = available_asr_engines()
+        if self.asr.asr_engine not in available_asr:
+            available_asr.append(self.asr.asr_engine)
+
         available_tts_engines: list[str] = []
         if self.melo_tts is not None:
             available_tts_engines.append("melo")
-        if self.tts._model is not None:
+        if self.tts._model is not None or (
+            should_load_heavy_models() and is_hf_model_cached(self.tts.model_id)
+        ):
             available_tts_engines.append("qwen3")
 
         return {
@@ -694,15 +939,18 @@ class InferenceRuntimeManager:
             "asr": {
                 "model_id": self.asr.model_id,
                 "backend": self.asr.active_backend,
+                "engine": self.asr.asr_engine,
+                "available_engines": available_asr,
                 "checkpoint": self.asr.checkpoint_path,
                 "active_id": self.active_ids.get("asr"),
             },
             "turn_adapter": {
                 "version": self.turn_adapter.adapter_version,
+                "backend": self.turn_adapter.backend_name,
                 "checkpoint": self.turn_adapter.checkpoint_path,
                 "active_id": self.active_ids.get("turn_adapter"),
                 "strategy": self.turn_strategy,
-                "params": self.turn_adapter.model.parameter_count(),
+                "params": self.turn_adapter.parameter_count(),
             },
             "tts": {
                 "model_id": self.tts.model_id,

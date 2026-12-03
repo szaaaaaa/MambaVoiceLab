@@ -1,0 +1,101 @@
+category	text
+zh	请把今天的会议往后推半小时。
+zh	刚才最后一句我没听清。
+zh	这个方案周五之前能完成吗？
+zh	帮我看一下麦克风有没有声音。
+zh	窗外有点吵，我把门关上。
+zh	我说的是原来的文件夹。
+zh	你可以举个简单的例子吗？
+zh	先记下来，等会儿一起讨论。
+zh	我的意思是先确认范围。
+zh	听起来像是网络断了一下。
+zh	上一段讲得太快了。
+zh	你再想想，还有别的可能吗？
+zh	请用繁体字写这段话。
+zh	我们需要核对翻译的原文。
+zh	这份方案的实施范围有限。
+zh	我把耳机放在桌子左边了。
+zh	你说到一半的时候声音变小了。
+zh	我刚才忘了说还有一个条件。
+zh	先比较速度，再比较准确率。
+zh	如果时间不够就留到明天。
+mixed	给我重点讲讲 encoder 的模块。
+mixed	解释一下 transformer 和 encoder 的区别。
+mixed	把 decoder 的输出保存下来。
+mixed	这个 token 的位置变了吗？
+mixed	我们需要清空 cache 再试一次。
+mixed	新版本的 Python 能跑这个脚本吗？
+mixed	先用 Docker 启动服务。
+mixed	请把 JSON 文件发给我。
+mixed	把 batch 调小一些。
+mixed	这段代码的 prompt 太长了。
+mixed	帮我检查一下 GPU 的占用。
+mixed	刚才的 log 里面写了什么？
+mixed	修改 config 以后要重启。
+mixed	这个模型的 attention 开销大吗？
+mixed	把音频写成 WAV 格式。
+mixed	我们使用的是本地的 tokenizer。
+mixed	这个 tensor 的维度对吗？
+mixed	请把 embedding 的长度打印出来。
+mixed	识别结果通过 WebSocket 发送。
+mixed	用 Linux 可以复现这个问题。
+command	停下。
+command	继续说。
+command	暂停。
+command	重来。
+command	再说一遍。
+command	先等等。
+command	慢一点。
+command	跳过这段。
+command	大声一点。
+command	取消回答。
+command	回到上一句。
+command	等我说完。
+command	结束录音。
+command	开始听写。
+command	读下一段。
+command	换个例子。
+backchannel	嗯。
+backchannel	嗯嗯。
+backchannel	对。
+backchannel	是的。
+backchannel	好。
+backchannel	好的。
+backchannel	这样啊。
+backchannel	明白了。
+backchannel	原来如此。
+backchannel	我在听。
+backchannel	对对对。
+backchannel	有道理。
+en	Please read the last sentence again.
+en	I need a moment to think.
+en	The microphone is on the desk.
+en	Can you explain this in plain language?
+en	Save the transcript before closing the window.
+en	Move the meeting to Friday.
+en	Where does the recording start?
+en	That sounds like a network issue.
+en	Please turn the volume down.
+en	We can finish the rest tomorrow.
+en	I have one more question.
+en	The next example is a little longer.
+en	What happens when the buffer is full?
+en	Run the test on the same machine.
+en	Compare the first and last results.
+en	Let me check the original file.
+pause_text	那个，我想先问一个问题。
+pause_text	我觉得，还是从第一步开始吧。
+pause_text	要不然，咱们再听一次。
+pause_text	等等，我换个说法。
+pause_text	先别关，我还有东西没保存。
+pause_text	如果可以的话，请你讲慢一点。
+pause_text	我想说的是，刚才那次没有声音。
+pause_text	嗯，让我想一下怎么描述。
+pause_text	前半段没问题，后半段听不清。
+pause_text	对了，还有一件事。
+pause_text	你先说，我记一下。
+pause_text	等一下，我还没说完。
+pause_text	不是这个，是昨天的那份。
+pause_text	让我看看，可能是选错设备了。
+pause_text	先从头读，读到这里停一下。
+pause_text	我本来想选第二个，后来改了主意。

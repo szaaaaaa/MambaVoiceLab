@@ -17,10 +17,9 @@ import {
 } from "@voice-agent/protocol";
 import { SentenceBuffer, SpeechWsClient } from "@voice-agent/speech";
 import {
-  hasInterruptCue,
   HybridTurnManager,
+  isPureStopCommand,
   PlaybackAwareHistory,
-  type TurnAdapterProbabilities,
   type TurnContextSnapshot,
   type TurnStrategy,
 } from "@voice-agent/interaction";
@@ -40,6 +39,7 @@ import type {
 } from "./pi-host-types.js";
 
 export type VoiceInputMode = "handsfree" | "ptt";
+export type VoiceAsrEngine = "qwen3_asr" | "whisper_turbo" | "sensevoice" | "whisper_base";
 export type VoiceTtsEngine = "melo" | "qwen3" | "fast";
 
 export interface VoiceTransport {
@@ -61,6 +61,7 @@ export interface PiVoiceControllerOptions {
   sessionId?: string;
   autoSpawnBackend?: boolean;
   turnStrategy?: TurnStrategy;
+  asrEngine?: VoiceAsrEngine;
   ttsEngine?: VoiceTtsEngine;
   playbackProfile?: PlaybackProfile;
   speakerProfile?: string;
@@ -113,7 +114,8 @@ export class PiVoiceSessionController {
   private enabled = false;
   private mode: VoiceInputMode = "handsfree";
   private pttActive = false;
-  private ttsEngine: VoiceTtsEngine;
+  private asrEngine?: VoiceAsrEngine;
+  private ttsEngine?: VoiceTtsEngine;
   private playbackProfile: PlaybackProfile;
   private speakerProfile: string;
   private voiceApproveTools: boolean;
@@ -121,7 +123,8 @@ export class PiVoiceSessionController {
   private inSpeech = false;
   private echoReference: string | undefined;
   private speechMutedForReply = false;
-  private lastAdapterProb: TurnAdapterProbabilities | null = null;
+  private speechStartPtsMs: number | undefined;
+  private bargeInTriggeredForCurrentSpeech = false;
 
   private assistantSpeaking = false;
   private assistantDucked = false;
@@ -144,14 +147,15 @@ export class PiVoiceSessionController {
     this.autoSpawnBackend =
       options.autoSpawnBackend ?? process.env.VOICE_AGENT_SKIP_BACKEND_SPAWN !== "1";
 
-    this.ttsEngine = options.ttsEngine ?? "qwen3";
+    this.asrEngine = options.asrEngine;
+    this.ttsEngine = options.ttsEngine;
     this.playbackProfile = options.playbackProfile ?? "speakers";
     this.speakerProfile = options.speakerProfile ?? "default";
     this.voiceApproveTools = options.voiceApproveTools ?? false;
 
     const sessionId = options.sessionId ?? `pi_voice_${Date.now().toString(36)}`;
     this.tracker = new GenerationTracker(sessionId);
-    this.sentenceBuffer = new SentenceBuffer({ firstClauseMinChars: 10, sentenceMinChars: 22 });
+    this.sentenceBuffer = new SentenceBuffer({ firstClauseMinChars: 6, sentenceMinChars: 22 });
     this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid" });
     this.history = new PlaybackAwareHistory();
     this.metrics = new MetricsCollector();
@@ -182,7 +186,8 @@ export class PiVoiceSessionController {
       enabled: this.enabled,
       connected: this.transport.isConnected(),
       mode: this.mode,
-      ttsEngine: this.ttsEngine,
+      asrEngine: this.asrEngine ?? "auto",
+      ttsEngine: this.ttsEngine ?? "auto",
       playbackProfile: this.playbackProfile,
       speakerProfile: this.speakerProfile,
       turnStrategy: this.turnManager.getStrategy(),
@@ -229,6 +234,7 @@ export class PiVoiceSessionController {
     }
     this.enabled = false;
     this.pttActive = false;
+    this.clearCurrentSpeech();
     this.cancelActiveSpeech("voice_disabled");
     this.sendAudioControl("stop_mic");
     this.updateStatus(undefined);
@@ -258,6 +264,14 @@ export class PiVoiceSessionController {
     } else {
       this.pttActive = false;
       this.sendAudioControl("stop_mic");
+    }
+    this.refreshStatus();
+  }
+
+  setAsrEngine(engine: VoiceAsrEngine): void {
+    this.asrEngine = engine;
+    if (this.transport.isConnected()) {
+      this.sendSessionInit();
     }
     this.refreshStatus();
   }
@@ -309,6 +323,21 @@ export class PiVoiceSessionController {
     if (sub === "ptt") {
       const ok = await this.enable(ctx, "ptt");
       if (ok) ctx.ui.notify("VoiceAgent 已切换为按键说话模式（按 Alt+V 开始/结束发言）。", "info");
+      return;
+    }
+    if (sub === "asr") {
+      const target = (parts[1] ?? "").toLowerCase();
+      if (
+        target !== "qwen3_asr" &&
+        target !== "whisper_turbo" &&
+        target !== "sensevoice" &&
+        target !== "whisper_base"
+      ) {
+        ctx.ui.notify("用法：/voice asr <qwen3_asr|whisper_turbo|sensevoice|whisper_base>", "warning");
+        return;
+      }
+      this.setAsrEngine(target);
+      ctx.ui.notify(`ASR 引擎已切换为：${target}`, "info");
       return;
     }
     if (sub === "engine") {
@@ -619,8 +648,11 @@ export class PiVoiceSessionController {
     }
 
     if (event.type === "vad.start") {
+      const p = event.payload as EventPayloadMap["vad.start"];
       this.inSpeech = true;
-      this.echoReference = this.assistantSpeaking ? this.activeAssistantSpeakable : undefined;
+      this.speechStartPtsMs = p.speech_start_pts_ms;
+      this.bargeInTriggeredForCurrentSpeech = false;
+      this.echoReference = this.assistantSpeaking || this.assistantDucked ? this.activeAssistantSpeakable : undefined;
       if (this.assistantSpeaking && !this.assistantDucked) {
         this.assistantDucked = true;
         this.sendAudioControl("duck", 0.15);
@@ -635,13 +667,24 @@ export class PiVoiceSessionController {
       return;
     }
 
-    if (event.type === "turn.prediction") {
-      const p = event.payload as EventPayloadMap["turn.prediction"];
-      this.lastAdapterProb = {
-        pCompletion: p.p_completion,
-        pFloorTaking: p.p_floor_taking,
-        pNonFloorFeedback: p.p_non_floor_feedback,
-      };
+    if (event.type === "asr.partial") {
+      if (!this.inSpeech || this.bargeInTriggeredForCurrentSpeech || !(this.assistantSpeaking || this.assistantDucked)) return;
+      const p = event.payload as EventPayloadMap["asr.partial"];
+      const text = p.text.trim();
+      const reference = this.echoReference || this.activeAssistantSpeakable;
+      if (!text || this.isAssistantEcho(text, reference)) return;
+      const decision = this.turnManager.evaluate({
+        vadInSpeech: true,
+        speechDurationMs: p.speech_duration_ms ?? Math.max(0, p.audio_pts_ms - (this.speechStartPtsMs ?? p.audio_pts_ms)),
+        silenceDurationMs: 0,
+        assistantSpeaking: true,
+        transcript: text,
+        streamingPartial: true,
+      });
+      if (decision.event === "INTERRUPTION") {
+        this.bargeInTriggeredForCurrentSpeech = true;
+        this.triggerBargeInInterrupt(decision.source === "lexical_cue" ? "partial_interrupt_cue" : "sustained_barge_in");
+      }
       return;
     }
 
@@ -649,8 +692,12 @@ export class PiVoiceSessionController {
       const p = event.payload as EventPayloadMap["asr.final"];
       const finalText = p.text.trim();
       const echoReference = this.echoReference;
-      this.echoReference = undefined;
-      this.inSpeech = false;
+      const interruptedEarly = this.bargeInTriggeredForCurrentSpeech;
+      this.clearCurrentSpeech();
+      if (interruptedEarly && (!finalText || isPureStopCommand(finalText))) {
+        this.finishLocalStop();
+        return;
+      }
       if (!finalText) {
         if (this.assistantDucked) this.sendAudioControl("resume");
         this.refreshStatus();
@@ -658,8 +705,8 @@ export class PiVoiceSessionController {
       }
 
       const speechDur = Math.max(0, p.audio_end_pts_ms - p.audio_start_pts_ms);
-      if (echoReference !== undefined || this.assistantSpeaking || this.assistantDucked) {
-        if (this.isAssistantEcho(finalText, echoReference ?? this.activeAssistantSpeakable)) {
+      if (!interruptedEarly && (echoReference !== undefined || this.assistantSpeaking || this.assistantDucked)) {
+        if (this.isAssistantEcho(finalText, echoReference || this.activeAssistantSpeakable)) {
           this.assistantDucked = false;
           this.sendAudioControl("resume");
           this.refreshStatus();
@@ -671,7 +718,6 @@ export class PiVoiceSessionController {
           silenceDurationMs: 260,
           assistantSpeaking: true,
           transcript: finalText,
-          adapter: this.lastAdapterProb,
         });
         if (
           decision.event === "BACKCHANNEL" ||
@@ -684,17 +730,34 @@ export class PiVoiceSessionController {
           return;
         }
         this.triggerBargeInInterrupt(decision.reason);
+        if (isPureStopCommand(finalText)) {
+          this.finishLocalStop();
+          return;
+        }
       }
 
       this.submitFinalUserTranscript(finalText);
     }
   }
 
+  private clearCurrentSpeech(): void {
+    this.inSpeech = false;
+    this.echoReference = undefined;
+    this.speechStartPtsMs = undefined;
+    this.bargeInTriggeredForCurrentSpeech = false;
+  }
+
+  private finishLocalStop(): void {
+    this.pendingInterruption = null;
+    this.bargeInAwaitingNewUtterance = false;
+    this.refreshStatus();
+  }
+
   private isAssistantEcho(text: string, reference: string): boolean {
-    if (this.playbackProfile === "headphones" || !reference || hasInterruptCue(text)) return false;
+    if (this.playbackProfile === "headphones" || !reference || isPureStopCommand(text)) return false;
     const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}]+/gu, "");
     const heard = norm(text);
-    return heard.length > 0 && heard.length <= 24 && norm(reference).includes(heard);
+    return heard.length > 0 && norm(reference).includes(heard);
   }
 
   private triggerBargeInInterrupt(reason: string): void {
@@ -747,7 +810,8 @@ export class PiVoiceSessionController {
         audio_mode: "local_device",
         playback_profile: this.playbackProfile,
         turn_strategy: this.turnManager.getStrategy(),
-        tts_engine: this.ttsEngine,
+        ...(this.asrEngine === undefined ? {} : { asr_engine: this.asrEngine }),
+        ...(this.ttsEngine === undefined ? {} : { tts_engine: this.ttsEngine }),
       },
     );
   }
@@ -775,7 +839,7 @@ export class PiVoiceSessionController {
     if (this.assistantDucked) {
       this.updateStatus("⏸ Voice 避让中");
     } else if (this.assistantSpeaking) {
-      this.updateStatus(`🔊 Voice 播报中 (${this.ttsEngine})`);
+      this.updateStatus(`🔊 Voice 播报中 (${this.ttsEngine ?? "auto"})`);
     } else if (this.mode === "ptt") {
       this.updateStatus(this.pttActive ? "🎙 Voice PTT 录音中" : "🎙 Voice PTT (Alt+V)");
     } else if (this.inSpeech) {
@@ -816,6 +880,9 @@ export class PiVoiceSessionController {
     const pyExe = fs.existsSync(venvPy) ? venvPy : "python";
     const parsed = new URL(this.apiBase);
 
+    const hfCache = path.join(repoRoot, "models", "hf_cache");
+    const modelCache = path.join(repoRoot, "models", "cache");
+
     this.backendProc = spawn(
       pyExe,
       [
@@ -831,6 +898,15 @@ export class PiVoiceSessionController {
         cwd: repoRoot,
         stdio: "ignore",
         windowsHide: true,
+        env: {
+          ...process.env,
+          HF_HOME: hfCache,
+          HUGGINGFACE_HUB_CACHE: path.join(hfCache, "hub"),
+          HF_DATASETS_CACHE: path.join(hfCache, "datasets"),
+          TORCH_HOME: path.join(modelCache, "torch"),
+          NEMO_CACHE_DIR: path.join(modelCache, "nemo"),
+          XDG_CACHE_HOME: modelCache,
+        },
       },
     );
     this.backendProc.on("exit", () => {

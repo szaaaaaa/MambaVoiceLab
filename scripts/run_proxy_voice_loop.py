@@ -186,10 +186,9 @@ class ProxyVoiceLoop:
         self.turn_index = 0
 
         resolved_tts = _resolve_local_hf_snapshot(tts_model)
-        resolved_asr = _resolve_local_hf_snapshot(asr_model)
         os.environ["VOICE_AGENT_TTS_LANGUAGE"] = language
         os.environ["VOICE_AGENT_ASR_LANGUAGE"] = asr_language
-        os.environ["VOICE_AGENT_HF_ASR_MODEL"] = resolved_asr
+        os.environ["VOICE_AGENT_ASR_MODEL"] = asr_model
         if disable_pi_cli:
             os.environ["VOICE_AGENT_DISABLE_PI_CLI"] = "1"
 
@@ -210,11 +209,7 @@ class ProxyVoiceLoop:
             raise RuntimeError(
                 f"未能加载 Qwen3-TTS 模型 ({tts_model})，请检查 {os.environ['HF_HOME']} 缓存。"
             )
-        self.asr = NemotronStreamingASR(device=self.device, load_heavy_model=True)
-        if self.asr._hf_asr_model is None and self.asr._nemo_model is None:
-            raise RuntimeError(
-                f"未能加载 Whisper ASR 模型 ({asr_model})，请检查 {os.environ['HF_HOME']} 缓存。"
-            )
+        self.asr = NemotronStreamingASR(model_id=asr_model, device=self.device, load_heavy_model=True)
         self.turn_adapter = TurnAdapterPredictor(
             checkpoint_path=str(REPO_ROOT / "models" / "turn_adapter" / "causal_gru_best.pt"),
             device=self.device,

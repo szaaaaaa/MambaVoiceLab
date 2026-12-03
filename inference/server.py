@@ -13,7 +13,11 @@ import asyncio
 import base64
 import json
 import os
+import re
 import shutil
+import unicodedata
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import inference.model_hub  # noqa: F401  # Lock all model caches under <repo>/models first.
 from inference.audio_io import (
     HardwarePlaybackCursor,
     LocalAudioDaemon,
@@ -38,6 +43,28 @@ from inference.protocol import (
     make_event,
 )
 from inference.runtime_manager import InferenceRuntimeManager, wav_bytes_to_pcm16_16k
+
+# Keep the stop and hesitation vocabulary in sync with packages/interaction/turn-manager.ts.
+_PURE_STOP = frozenset((
+    "停", "停停", "停下", "停一下", "停止", "暂停", "别说了", "先别说", "闭嘴", "算了", "取消",
+    "stop", "cancel", "shut up", "never mind",
+))
+_ZH_HOLD = ("那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃")
+_EN_HOLD = frozenset("um uh er and or but so because like well the a to of that".split())
+
+
+def _is_pure_stop(text: str) -> bool:
+    words = " ".join("".join(" " if unicodedata.category(c).startswith("P") else c for c in text.lower()).split())
+    zh = re.sub(r"^[嗯呃哦]+|[啊呀吧啦呢哦嗯呃]+$", "", words.replace(" ", ""))
+    return words in _PURE_STOP or zh in _PURE_STOP
+
+
+def _looks_incomplete(text: str) -> bool:
+    text = text.strip().lower()
+    if text.endswith(("...", "…", ",", "，", "、", "-", "—")):
+        return True
+    text = re.sub(r"[.,!?;:。！？，、；：]+$", "", text).rstrip()
+    return text.endswith(_ZH_HOLD) or (bool(text) and text.split()[-1] in _EN_HOLD)
 
 
 class AgentTurnRequest(BaseModel):
@@ -219,7 +246,20 @@ def create_app(
         headless=headless_audio,
     )
 
-    app = FastAPI(title="VoiceAgent Local Speech Core & Workbench Server", version="2.0.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        runtime.start_background_preload()
+        try:
+            yield
+        finally:
+            runtime.stop_background_preload()
+            daemon.close()
+
+    app = FastAPI(
+        title="VoiceAgent Local Speech Core & Workbench Server",
+        version="2.0.0",
+        lifespan=lifespan,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173", "null"],
@@ -272,6 +312,7 @@ def create_app(
             "version": "2.0.0",
             "vram": runtime.vram_telemetry(),
             "models": runtime.models_info(),
+            "preload": runtime.preload_status(),
             "observers_connected": len(observers),
             "audio_capture_active": daemon.is_capturing,
             "dictation_active": dictation.active,
@@ -325,8 +366,11 @@ def create_app(
     async def v1_models_activate(req: ActivateModelRequest) -> dict[str, Any]:
         async with model_op_lock:
             try:
-                updated = runtime.activate_checkpoint(
-                    req.task, req.checkpoint_id, checkpoint_path=req.checkpoint_path
+                updated = await asyncio.to_thread(
+                    runtime.activate_checkpoint,
+                    req.task,
+                    req.checkpoint_id,
+                    checkpoint_path=req.checkpoint_path,
                 )
             except (ValueError, FileNotFoundError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -411,9 +455,14 @@ def create_app(
         frame_counter = 0
         push_to_talk = False
         last_speech_pts_ms = 0.0
+        last_partial = ""
+        speech_overlapped_playback = False
+        barge_in_cancelled = False
         completion_probability = 0.0
-        end_threshold = float(runtime.config.get("turn_manager", {}).get("eot_probability_threshold", 0.72))
-        conservative_timeout_ms = float(runtime.config.get("turn_manager", {}).get("conservative_silence_timeout_ms", 1100))
+        turn_cfg = runtime.config.get("turn_manager", {})
+        end_threshold = float(turn_cfg.get("eot_probability_threshold", 0.72))
+        normal_timeout_ms = float(turn_cfg.get("normal_silence_timeout_ms", 420))
+        conservative_timeout_ms = float(turn_cfg.get("conservative_silence_timeout_ms", 1100))
         send_lock = asyncio.Lock()
         loop = asyncio.get_running_loop()
 
@@ -452,26 +501,40 @@ def create_app(
         async def ingest_mic_pcm(
             pcm16: np.ndarray, pts_ms: float, rms_db: float | None = None
         ) -> None:
-            nonlocal frame_counter, last_speech_pts_ms, completion_probability
+            nonlocal frame_counter, last_speech_pts_ms, last_partial, speech_overlapped_playback, barge_in_cancelled
+            nonlocal completion_probability
             frame_counter += 1
             sess = runtime.get_session(session_id)
             if audio_mode == "local_device":
                 cur = daemon.current_cursor()
                 sess.assistant_speaking = cur.mode in ("playing", "ducked")
 
+            if sess.in_speech and sess.assistant_speaking:
+                speech_overlapped_playback = True
             vad_prob = runtime.vad.score_frame(pcm16)
             vad_event_kind = "ongoing"
             silence_ms = pts_ms - last_speech_pts_ms
-            use_gru = audio_mode == "local_device" and runtime.turn_strategy in ("adapter", "hybrid")
-            end_of_turn = (
-                silence_ms >= conservative_timeout_ms
-                or (silence_ms >= 160 and completion_probability >= end_threshold)
-            ) if use_gru else silence_ms >= 650
+            speech_frame = vad_prob > runtime.vad_end_threshold
+            timeout_ms = 650.0
+            if audio_mode == "local_device" and runtime.turn_strategy in ("adapter", "hybrid", "smart_turn"):
+                if runtime.asr.active_backend == "unloaded":
+                    # Keep the unit-test adapter harness when no ASR model weights are loaded.
+                    timeout_ms = 160 if completion_probability >= end_threshold else conservative_timeout_ms
+                elif speech_overlapped_playback and barge_in_cancelled and _is_pure_stop(last_partial):
+                    timeout_ms = 220
+                elif not last_partial or _looks_incomplete(last_partial):
+                    timeout_ms = conservative_timeout_ms
+                else:
+                    timeout_ms = normal_timeout_ms
             if not sess.in_speech and vad_prob >= runtime.vad_start_threshold:
                 sess.in_speech = True
                 sess.speech_start_pts_ms = pts_ms
                 last_speech_pts_ms = pts_ms
+                last_partial = ""
+                speech_overlapped_playback = sess.assistant_speaking
+                barge_in_cancelled = False
                 completion_probability = 0.0
+                speech_frame = True
                 runtime.turn_adapter.reset_state(session_id)
                 vad_event_kind = "start"
                 preroll_ms = runtime.asr.begin_realtime_utterance(session_id)
@@ -486,9 +549,9 @@ def create_app(
                         },
                     )
                 )
-            elif sess.in_speech and vad_prob > runtime.vad_end_threshold:
+            elif sess.in_speech and speech_frame:
                 last_speech_pts_ms = pts_ms
-            elif sess.in_speech and not push_to_talk and end_of_turn:
+            elif sess.in_speech and not push_to_talk and silence_ms + 1e-6 >= timeout_ms:
                 vad_event_kind = "end"
                 await send_json_event(
                     make_event(
@@ -509,16 +572,19 @@ def create_app(
                 is_speech=sess.in_speech,
                 extract_features=True,
                 realtime=True,
+                speech_frame=speech_frame and sess.in_speech,
             )
-            if asr_out.partial_text:
+            last_partial = asr_out.partial_text if sess.in_speech else ""
+            if last_partial and asr_out.partial_stability is not None and runtime.asr.active_backend != "unloaded":
                 await send_json_event(
                     make_event(
                         "asr.partial",
                         session_id,
                         {
-                            "text": asr_out.partial_text,
-                            "stability": 0.85,
+                            "text": last_partial,
+                            "stability": round(asr_out.partial_stability, 3),
                             "audio_pts_ms": pts_ms,
+                            "speech_duration_ms": round(last_speech_pts_ms - sess.speech_start_pts_ms, 1),
                             "compute_ms": round(asr_out.compute_time_ms, 2),
                         },
                     )
@@ -798,6 +864,13 @@ def create_app(
                                 runtime.set_turn_strategy(str(envelope.payload["turn_strategy"]))
                             except ValueError:
                                 pass
+                        if envelope.payload.get("asr_engine"):
+                            try:
+                                await asyncio.to_thread(
+                                    runtime.set_asr_engine, str(envelope.payload["asr_engine"])
+                                )
+                            except ValueError:
+                                pass
                         if envelope.payload.get("tts_engine"):
                             try:
                                 runtime.set_tts_engine(str(envelope.payload["tts_engine"]))
@@ -874,6 +947,10 @@ def create_app(
                     elif envelope.type == "generation.cancel":
                         tag = int(envelope.payload.get("generation_tag", 0))
                         runtime.cancel_generation(session_id, tag)
+                        if runtime.get_session(session_id).in_speech and envelope.payload.get("reason") in (
+                            "partial_interrupt_cue", "sustained_barge_in",
+                        ):
+                            barge_in_cancelled = True
                         if audio_mode == "local_device":
                             cur = daemon.cancel(tag if tag > 0 else None)
                             runtime.get_session(session_id).assistant_speaking = cur.mode in (

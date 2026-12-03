@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -417,15 +418,21 @@ def test_dictation_endpoints_and_headless_start_stop(monkeypatch: pytest.MonkeyP
     assert isinstance(body["text"], str)
 
 
-def test_asr_simplified_chinese_normalization_and_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_asr_simplified_chinese_normalization_cache_confinement_and_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
     from inference.asr.nemotron_streaming import (
+        DEFAULT_WHISPER_MODEL,
         DEFAULT_ZH_SIMPLIFIED_PROMPT,
         NemotronStreamingASR,
         normalize_asr_text,
     )
+    from inference.model_hub import MODELS_ROOT, configure_local_model_caches
 
     assert normalize_asr_text("  為什麼輸出的文字是繁體  ", language="zh") == "为什么输出的文字是繁体"
-    assert normalize_asr_text("由我重點講講encoder的模塊", language="zh") == "由我重点讲讲encoder的模块"
+    assert normalize_asr_text("給我重點講講encoder的模塊", language="zh") == "给我重点讲讲encoder的模块"
     assert normalize_asr_text("Transformer的注意力機制", language="zh") == "Transformer的注意力机制"
 
     # Opt-out flag preserves original script; non-zh language is untouched.
@@ -434,7 +441,16 @@ def test_asr_simplified_chinese_normalization_and_prompt(monkeypatch: pytest.Mon
     monkeypatch.delenv("VOICE_AGENT_ASR_SIMPLIFIED_ZH", raising=False)
     assert normalize_asr_text("為什麼", language="en") == "為什麼"
 
-    # Whisper prompt_ids helper builds & caches Simplified Chinese prompt for zh.
+    # External C-drive cache env vars must be redirected strictly under <repo>/models.
+    for key in ("HF_HOME", "HUGGINGFACE_HUB_CACHE", "TORCH_HOME", "NEMO_CACHE_DIR", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(key, r"C:\Users\someone\.cache\external")
+    resolved = configure_local_model_caches()
+    for key, val in resolved.items():
+        assert Path(val).resolve().is_relative_to(MODELS_ROOT.resolve())
+        assert os.environ[key] == val
+
+    # Unloaded ASR emits empty string (no fake placeholder), caches zh prompt_ids, and fails loudly
+    # if the configured Whisper model cannot be loaded.
     calls: list[str] = []
 
     class _DummyProcessor:
@@ -443,9 +459,106 @@ def test_asr_simplified_chinese_normalization_and_prompt(monkeypatch: pytest.Mon
             return [50361, 100, 200]
 
     asr = NemotronStreamingASR(device="cpu", load_heavy_model=False)
+    assert asr.model_id == DEFAULT_WHISPER_MODEL
+    assert asr.active_backend == "unloaded"
+    assert asr.process_chunk("s", np.full(1600, 1000, dtype=np.int16), is_speech=True).partial_text == ""
     asr._hf_asr_processor = _DummyProcessor()
     p1 = asr._get_hf_prompt_ids("zh")
     p2 = asr._get_hf_prompt_ids("zh")
-    assert p1 is not None and p1 is p2
-    assert calls == [DEFAULT_ZH_SIMPLIFIED_PROMPT]
+    assert p1 is not None and p1 is p2 and calls == [DEFAULT_ZH_SIMPLIFIED_PROMPT]
     assert asr._get_hf_prompt_ids("en") is None
+
+    with pytest.raises(RuntimeError, match="Whisper"):
+        NemotronStreamingASR(model_id="nonexistent/whisper-missing", device="cpu", load_heavy_model=True)
+
+
+def test_multi_asr_engine_dispatch_and_runtime_hot_swap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from inference.asr.nemotron_streaming import NemotronStreamingASR
+    from inference.runtime_manager import InferenceRuntimeManager
+
+    # 1. Verify Qwen3-ASR and SenseVoice dispatch paths through _run_asr_step & finalize_utterance.
+    asr = NemotronStreamingASR(device="cpu", load_heavy_model=False)
+
+    class _DummyQwen:
+        def transcribe(self, audio: tuple[np.ndarray, int], language: str | None = None) -> list[Any]:
+            assert audio[1] == 16000
+            return [SimpleNamespace(text="  解釋一下Transformer和encoder的區別  ", language="Chinese")]
+
+    asr._qwen_asr_model = _DummyQwen()
+    asr.asr_engine = "qwen3_asr"
+    asr.active_backend = "qwen-asr:Qwen/Qwen3-ASR-0.6B"
+    asr.process_chunk("q1", np.full(3200, 1000, dtype=np.int16), is_speech=True, extract_features=False)
+    out_q = asr.finalize_utterance("q1")
+    assert out_q.partial_text == "解释一下Transformer和encoder的区别"
+
+    class _DummyStream:
+        def __init__(self) -> None:
+            self.result = SimpleNamespace(text="給我重點講講encoder的模塊")
+
+        def accept_waveform(self, sr: int, audio: np.ndarray) -> None:
+            assert sr == 16000 and audio.size > 0
+
+    class _DummySenseVoice:
+        def create_stream(self) -> _DummyStream:
+            return _DummyStream()
+
+        def decode_stream(self, _stream: _DummyStream) -> None:
+            pass
+
+    asr.unload_models()
+    asr._sensevoice_recognizer = _DummySenseVoice()
+    asr.asr_engine = "sensevoice"
+    asr.active_backend = "sherpa-onnx:sensevoice-small"
+    asr.process_chunk("s1", np.full(3200, 1000, dtype=np.int16), is_speech=True, extract_features=False)
+    out_s = asr.finalize_utterance("s1")
+    assert out_s.partial_text == "给我重点讲讲encoder的模块"
+
+    # 2. Verify InferenceRuntimeManager registry & hot-swap across all 4 ASR engines (no heavy load in pytest).
+    monkeypatch.setenv("VOICE_AGENT_LOAD_HEAVY_MODELS", "0")
+    mgr = InferenceRuntimeManager()
+    reg = mgr.list_registry()
+    asr_cids = {c["checkpoint_id"] for c in reg["checkpoints"] if c["model_type"] == "asr"}
+    assert {
+        "asr-base-default",
+        "asr-qwen3-0.6b",
+        "asr-whisper-large-v3-turbo",
+        "asr-sensevoice-onnx",
+    }.issubset(asr_cids)
+
+    for engine, expected_cid in (
+        ("qwen3_asr", "asr-qwen3-0.6b"),
+        ("whisper_turbo", "asr-whisper-large-v3-turbo"),
+        ("sensevoice", "asr-sensevoice-onnx"),
+        ("whisper_base", "asr-base-default"),
+    ):
+        snap = mgr.activate_checkpoint("asr_engine", engine)
+        assert snap["asr_engine"] == engine
+        assert snap["active_ids"]["asr"] == expected_cid
+        assert snap["models"]["asr"]["engine"] == engine
+
+    with pytest.raises(ValueError, match="Invalid asr engine"):
+        mgr.activate_checkpoint("asr_engine", "nonexistent_asr")
+
+
+def test_turn_adapter_onnx_fast_path_and_equivalence() -> None:
+    import torch
+
+    ckpt = Path("models/turn_adapter/causal_gru_best.pt")
+    onnx_file = ckpt.with_suffix(".onnx")
+    if not (ckpt.is_file() and onnx_file.is_file()):
+        pytest.skip("causal_gru_best.onnx not present")
+
+    onnx_pred = TurnAdapterPredictor(checkpoint_path=str(ckpt), device="cpu", prefer_onnx=True)
+    torch_pred = TurnAdapterPredictor(checkpoint_path=str(ckpt), device="cpu", prefer_onnx=False)
+    assert onnx_pred.backend_name == "onnx"
+    assert torch_pred.backend_name == "torch"
+    assert onnx_pred.parameter_count() == torch_pred.model.parameter_count()
+
+    x = torch.randn(1, 2, 4, 128)
+    p_onnx = onnx_pred.step("s_eq", x, assistant_speaking=True)
+    p_torch = torch_pred.step("s_eq", x, assistant_speaking=True)
+    assert p_onnx.p_completion == pytest.approx(p_torch.p_completion, abs=1e-4)
+    assert p_onnx.p_floor_taking == pytest.approx(p_torch.p_floor_taking, abs=1e-4)
+    assert p_onnx.p_non_floor_feedback == pytest.approx(p_torch.p_non_floor_feedback, abs=1e-4)

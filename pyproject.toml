@@ -41,6 +41,7 @@ training = [
 ]
 eval = [
     "jiwer>=3.1.0",
+    "requests>=2.32.0",
     "scikit-learn>=1.6.0",
     "pandas>=2.2.0",
 ]
@@ -55,6 +56,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["inference*", "training*", "evaluation*"]
+
+[tool.setuptools.package-data]
+"evaluation.asr" = ["qwen3_prompts.tsv", "technical_prompts.tsv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "evaluation"]

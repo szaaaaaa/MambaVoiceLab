@@ -10,8 +10,10 @@ import {
   type LlmStreamProvider,
 } from "@voice-agent/agent";
 import {
+  hasInterruptCue,
   HybridTurnManager,
   InterruptionController,
+  isPureStopCommand,
   PlaybackAwareHistory,
   SpeculativeGenerationController,
 } from "@voice-agent/interaction";
@@ -28,6 +30,17 @@ describe("VAD and speakable TTS text sanitizer / sentence buffer", () => {
     expect(vad.update(0.9, 200)?.event).toBe("vad.start");
     expect(vad.update(0.2, 300)).toBeNull();
     expect(vad.update(0.1, 460)?.event).toBe("vad.end");
+  });
+
+  it("emits plain Chinese immediately and suppresses split think tags, fences and inline code", () => {
+    const buf = new SentenceBuffer({ firstClauseMinChars: 6 });
+    expect(buf.pushDelta("我来看看报错。<thi").map((s) => s.text)).toEqual(["我来看看报错。"]);
+    expect(buf.pushDelta("nk>hidden</thi")).toEqual([]);
+    expect(buf.pushDelta("nk>``")).toEqual([]);
+    expect(buf.pushDelta("`hidden``")).toEqual([]);
+    expect(buf.pushDelta("`请检查`inside")).toEqual([]);
+    expect(buf.pushDelta("-code`日志是否报错。")).toEqual([]);
+    expect(buf.flush().map((s) => s.text)).toEqual(["请检查日志是否报错。"]);
   });
 
   it("strips code blocks, <think> reasoning, and raw tool JSON from streaming TTS output", () => {
@@ -145,6 +158,23 @@ describe("hybrid turn manager, full-duplex interruption, and speculative isolati
     });
     expect(regenDecision.event).toBe("SHORT_INTERJECTION");
     expect(regenDecision.action).toBe("cancel_and_regenerate");
+  });
+
+  it("uses Chinese suffixes to hold, counts Chinese characters, and ignores uncalibrated floor taking in partials", () => {
+    expect(isPureStopCommand("嗯，停下吧！")).toBe(true);
+    expect(isPureStopCommand("停下，换个问题")).toBe(false);
+    expect(hasInterruptCue("停下，换个问题")).toBe(true);
+    expect(hasInterruptCue("暂停服务后升级")).toBe(false);
+    expect(hasInterruptCue("这里可以停止运行")).toBe(false);
+    const tm = new HybridTurnManager();
+    const obs = { vadInSpeech: false, speechDurationMs: 900, silenceDurationMs: 420, assistantSpeaking: false };
+    expect(tm.evaluate({ ...obs, transcript: "我想改一下那个" }).event).toBe("HOLD");
+    expect(tm.evaluate({ ...obs, transcript: "帮我看一下报错" }).event).toBe("EOT");
+    const playback = { ...obs, vadInSpeech: true, silenceDurationMs: 0, assistantSpeaking: true, speechDurationMs: 330 };
+    expect(tm.evaluate({ ...playback, transcript: "看一下报错" }).event).toBe("INTERRUPTION");
+    const adapter = { pCompletion: 0, pFloorTaking: 1, pNonFloorFeedback: 0 };
+    expect(tm.evaluate({ ...playback, streamingPartial: true, adapter, transcript: "好的" }).event).toBe("BACKCHANNEL");
+    expect(tm.evaluate({ ...playback, streamingPartial: true, adapter, transcript: "错字" }).event).toBe("NOISE");
   });
 
   it("resumes on backchannel and cancels + preserves executed tool history on interruption", () => {
