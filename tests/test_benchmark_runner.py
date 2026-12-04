@@ -152,7 +152,7 @@ def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path
         order=[models, models],
         timing_policy=policy,
         decision_scope="software_replay",
-        timing_decision={"anchor": "human_reviewed", "verdict": "improved"},
+        timing_decision={"anchor": "human_reviewed", "verdict": "improved", "metrics": {"p50": {"clusters": 10}}},
         comparisons=[{"memory_peaks": {"wddm_dedicated_mib": {"candidate": 2000}}}],
     )
     software_only = {"system": write("system", system)}
@@ -165,7 +165,11 @@ def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path
             "hardware",
             dict(
                 protocol="paired-calibrated-loopback-v1",
-                hardware_decision=dict(acceptance_lock_sha256=lock_digest, verdict="noninferior"),
+                hardware_decision=dict(
+                    acceptance_lock_sha256=lock_digest,
+                    verdict="noninferior",
+                    by_device={"fixture": {"response": {"paired_sessions": 10}}},
+                ),
             ),
         ),
         "stability": write(
@@ -174,6 +178,9 @@ def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path
         ),
     }
     assert release_summary(lock, policy_path, evidence)["verdict"] == "improved"
+    system["timing_decision"]["metrics"]["p50"]["clusters"] = 2
+    write("system", system)
+    assert release_summary(lock, policy_path, evidence)["gates"]["system"]["verdict"] == "insufficient_evidence"
     system["comparisons"][0]["memory_peaks"]["wddm_dedicated_mib"]["candidate"] = 4500
     write("system", system)
     assert release_summary(lock, policy_path, evidence)["verdict"] == "regressed"
@@ -220,9 +227,67 @@ def test_asr_acceptance_checks_dataset_identity_and_independent_groups(tmp_path,
     before = {"summary": {"failed": 0}}
     paired = {"groups": 2, "ci95": [-0.08, -0.03]}
     candidate = {**before, "comparison": {"mixed": {"paired_mer": paired}}}
-    assert runner.decide_asr(before, candidate, thresholds) == "improved"
-    paired["groups"] = 1
     assert runner.decide_asr(before, candidate, thresholds) == "insufficient_evidence"
+    paired["groups"] = 10
+    assert runner.decide_asr(before, candidate, thresholds) == "improved"
+
+
+def test_asr_acceptance_can_require_noninferiority_without_a_gain():
+    noninferiority = runner.asr_policy({"asr": {"max_regression_pp": 1, "minimum_groups": 10}})
+    before = {"summary": {"failed": 0}}
+    paired = {"groups": 10, "ci95": [-0.002, 0.002]}
+    candidate = {**before, "comparison": {"mixed": {"paired_mer": paired}}}
+    assert runner.decide_asr(before, candidate, noninferiority) == "noninferior"
+    assert runner.decide_asr(before, candidate, dict(noninferiority, minimum_gain_pp=2)) == "insufficient_evidence"
+    paired["ci95"] = [-0.002, 0.01]
+    assert runner.decide_asr(before, candidate, noninferiority) == "noninferior"
+    paired["ci95"] = [-0.002, 0.011]
+    assert runner.decide_asr(before, candidate, noninferiority) == "insufficient_evidence"
+    paired["ci95"] = [0.011, 0.012]
+    assert runner.decide_asr(before, candidate, noninferiority) == "regressed"
+    assert runner.decide_asr({"summary": {"failed": 1}}, candidate, noninferiority) == "failed"
+
+
+def test_reviewed_asr_lock_scores_one_cluster_per_held_out_speaker(tmp_path, monkeypatch):
+    from evaluation.asr.mixed_metrics import mixed_scores, paired_mer
+
+    manifest, used, policy, lock = (tmp_path / name for name in ("manifest.jsonl", "used.jsonl", "policy.json", "lock.json"))
+    rows = []
+    for index in range(12):
+        audio = tmp_path / f"{index}.wav"
+        sf.write(audio, np.full(160, index / 100), 16000, subtype="PCM_16")
+        rows.append(
+            dict(
+                sample_id=str(index),
+                audio=audio.name,
+                sha256=acceptance.sha256(audio),
+                split="acceptance" if index < 11 else "regression",
+                action="respond",
+                reference=f"检查 encoder 版本 {index}",
+                speech_end_annotation="human_reviewed",
+                speaker_id=str(index % 10) if index < 11 else "regression",
+                session_id=str(index),
+                text_group_id=str(index),
+            )
+        )
+    manifest.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    used.write_text('{"id":"previous","text":"上次语料","speaker_id":"previous"}\n', encoding="utf-8")
+    policy.write_text('{"asr":{"minimum_groups":10,"max_regression_pp":1}}', encoding="utf-8")
+    models = ("whisper_turbo:melo", "qwen3_asr:melo")
+    monkeypatch.setattr(sys, "argv", [
+        "acceptance", "--reviewed", str(manifest), "--used", str(used), "--mode", "cross-speaker",
+        "--policy", str(policy), "--baseline", models[0], "--candidate", models[1], "--out", str(lock),
+    ])
+    acceptance.main()
+    assert acceptance.verify_asr_lock(lock, manifest, policy, *models) == acceptance.sha256(lock)
+    selected = acceptance.reviewed_asr_rows(manifest)
+    assert len(selected) == 11
+    assert {row["samples"] for row in selected} == {160}
+    scores = mixed_scores([dict(row, hypothesis=row["text"]) for row in selected])
+    assert paired_mer(scores, scores) == {"delta": 0, "groups": 10, "ci95": [0, 0]}
+    (tmp_path / "0.wav").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Acceptance audio changed"):
+        acceptance.reviewed_asr_rows(manifest)
 
 
 def test_reviewed_pcm_preserves_sample_anchor_and_checks_hash(tmp_path: Path):
@@ -327,14 +392,15 @@ def test_pareto_keeps_candidates_if_common_cohort_cannot_prove_dominance():
     policy = dict(
         anchor="constructed", objectives={"ttfs_ms.p50": dict(minimum_clusters=2, max_worse=20, minimum_gain=100)}
     )
-    fast, slow = report([100, 200]), report([300, 400])
+    assert rank(dict(fast=report([100, 200]), slow=report([300, 400])), policy)["frontier"] == ["fast", "slow"]
+    fast, slow = report([100] * 10), report([300] * 10)
     assert rank(dict(fast=fast, slow=slow), policy)["dominated_by"] == {"slow": ["fast"]}
-    evidence = rank(dict(fast=fast, slow=slow, partial=report([150, None])), policy)
+    evidence = rank(dict(fast=fast, slow=slow, partial=report([150] + [None] * 9)), policy)
     assert evidence["frontier"] == ["fast", "slow", "partial"]
     assert evidence["common_cases_by_objective"] == {"ttfs_ms.p50": 1}
     fast["summary"]["wddm_gpu_memory"] = {"shared_mib": {"max": 0}}
     slow["summary"]["wddm_gpu_memory"] = {"shared_mib": {"max": 300}}
-    evidence = rank(dict(fast=fast, slow=slow, missing=report([150, 250])), dict(policy, max_wddm_shared_mib=256))
+    evidence = rank(dict(fast=fast, slow=slow, missing=report([150] * 10)), dict(policy, max_wddm_shared_mib=256))
     assert evidence["frontier"] == ["fast"]
     assert evidence["excluded"]["slow"]["wddm_shared_mib"] == {"peak": 300, "budget": 256}
     assert evidence["excluded"]["missing"]["wddm_shared_mib"]["peak"] is None
@@ -494,8 +560,13 @@ def test_interaction_metrics_match_one_commit_at_the_tail_and_keep_overlap_cohor
 
 
 def test_latency_bootstrap_keeps_shared_sessions_together_and_uses_four_way_pairs():
-    delta = runner.latency_delta({"same": [(100, 105), (200, 205)], "other": [(150, 155)]})
-    assert delta["clusters"] == 2
+    groups = {str(index): [(100, 105), (200, 205)] for index in range(10)}
+    small = runner.latency_delta({key: groups[key] for key in list(groups)[:9]})
+    assert small["clusters"] == 9
+    assert small["p95"] == 5
+    assert small["p95_ci95"] is None
+    delta = runner.latency_delta(groups)
+    assert delta["clusters"] == 10
     assert delta["p95_ci95"] == [5, 5]
     runs = {
         index: {"samples": [{"anchor": "human_reviewed", "ttfs_ms": value}, {"anchor": "human_reviewed"}]}
@@ -518,6 +589,9 @@ def test_cutoff_delta_counts_repaired_cases_and_needs_independent_clusters_for_c
     assert evidence["delta"] == -0.5
     assert evidence["clusters"] == 1
     assert evidence["ci95"] is None
+    independent = [(dict(old, cluster_id=index), new) for index, (old, new) in enumerate(paired * 5)]
+    assert runner.binary_deltas(independent[:-1])["mid_pause_cutoff"]["ci95"] is None
+    assert runner.binary_deltas(independent)["mid_pause_cutoff"]["ci95"] is not None
 
 
 def test_timing_gate_distinguishes_engineering_gain_and_formal_proof():
@@ -525,8 +599,11 @@ def test_timing_gate_distinguishes_engineering_gain_and_formal_proof():
     policy = dict(anchor="human_reviewed", primary="commit_ms.p50", timing={"commit_ms.p50": goal})
     comparison = dict(
         hard_failures={"candidate": {}},
-        latency_delta_ms={"commit_ms": {"human_reviewed": dict(p50=-110, p50_ci95=[-160, -40], clusters=6)}},
+        latency_delta_ms={"commit_ms": {"human_reviewed": dict(p50=-110, p50_ci95=[-160, -100], clusters=9)}},
     )
+    timing = comparison["latency_delta_ms"]["commit_ms"]["human_reviewed"]
+    assert runner.decide_timing(comparison, policy, "acceptance")["verdict"] == "insufficient_evidence"
+    timing.update(clusters=10, p50_ci95=[-160, -40])
     assert runner.decide_timing(comparison, policy, "regression")["verdict"] == "improved"
     assert runner.decide_timing(comparison, policy, "acceptance")["verdict"] == "insufficient_evidence"
     comparison["hard_failures"]["candidate"]["stale_generation"] = ["trial"]

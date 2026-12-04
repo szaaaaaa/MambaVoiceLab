@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
 from evaluation.end_to_end import TIMING_METRICS
 from evaluation.end_to_end.interaction_metrics import interaction_metrics
 
@@ -46,7 +47,7 @@ def latency_delta(groups):
     pairs = np.concatenate(values)
     point = quantile_delta(pairs)
     intervals = [None, None]
-    if len(values) > 1:
+    if len(values) >= MINIMUM_BOOTSTRAP_CLUSTERS:
         rng = np.random.default_rng(0)
         draws = rng.integers(len(values), size=(2000, len(values)))
         deltas = [quantile_delta(np.concatenate([values[i] for i in draw])) for draw in draws]
@@ -108,7 +109,7 @@ def binary_deltas(pairs):
         grouped = np.array(list(groups.values()))
         old_failures, new_failures, samples = grouped.sum(axis=0).tolist()
         interval = None
-        if len(grouped) > 1 and (new or fixed):
+        if len(grouped) >= MINIMUM_BOOTSTRAP_CLUSTERS and (new or fixed):
             rng = np.random.default_rng(0)
             draws = grouped[rng.integers(len(grouped), size=(2000, len(grouped)))].sum(axis=1)
             interval = np.percentile((draws[:, 1] - draws[:, 0]) / draws[:, 2], [2.5, 97.5]).tolist()
@@ -261,7 +262,7 @@ def decide_timing(comparison, policy, split):
             evidence = comparison.get("binary_deltas", {}).get(name, {})
             interval = evidence.get("ci95")
             scale = 100
-        if interval is None or evidence["clusters"] < cluster_count:
+        if interval is None or evidence["clusters"] < max(cluster_count, MINIMUM_BOOTSTRAP_CLUSTERS):
             evaluated[name] = {"status": "insufficient_evidence", "clusters": evidence.get("clusters", 0)}
             continue
         point = -evidence[delta_key] * scale
@@ -375,8 +376,14 @@ def asr_comparison(before, after, result):
 
 def asr_policy(data):
     policy = data["asr"]
-    gain, tolerance, groups = (policy[name] for name in ("minimum_gain_pp", "max_regression_pp", "minimum_groups"))
-    if not np.isfinite([gain, tolerance]).all() or gain <= 0 or tolerance < 0 or type(groups) is not int or groups < 2:
+    gain, tolerance, groups = (policy.get(name) for name in ("minimum_gain_pp", "max_regression_pp", "minimum_groups"))
+    if (
+        gain is not None and (type(gain) not in (int, float) or not 0 < gain < np.inf)
+        or type(tolerance) not in (int, float)
+        or not 0 <= tolerance < np.inf
+        or type(groups) is not int
+        or groups < 2
+    ):
         raise ValueError("Invalid ASR acceptance thresholds")
     return policy
 
@@ -385,13 +392,16 @@ def decide_asr(before, after, policy):
     paired = after["comparison"]["mixed"]["paired_mer"]
     if before["summary"]["failed"] or after["summary"]["failed"]:
         return "failed"
-    if not paired or not paired["ci95"] or paired["groups"] < policy["minimum_groups"]:
+    if not paired or not paired["ci95"] or paired["groups"] < max(policy["minimum_groups"], MINIMUM_BOOTSTRAP_CLUSTERS):
         return "insufficient_evidence"
     low, high = (value * 100 for value in paired["ci95"])
-    if high <= -policy["minimum_gain_pp"]:
-        return "improved"
     if low > policy["max_regression_pp"]:
         return "regressed"
+    gain = policy.get("minimum_gain_pp")
+    if gain is not None and high <= -gain:
+        return "improved"
+    if gain is None and high <= policy["max_regression_pp"]:
+        return "noninferior"
     return "insufficient_evidence"
 
 
@@ -517,6 +527,7 @@ def main():
             ":".join(args.candidate),
         )
         lock_digest = verify_asr_lock(*asr_lock_args)
+        reviewed_asr = json.loads(args.acceptance_lock.read_text(encoding="utf-8"))["asr"].get("source") == "reviewed"
     elif args.acceptance_lock:
         from evaluation.acceptance import verify_lock
 
@@ -536,6 +547,8 @@ def main():
             baseline = args.out / f"{index + 1}-{corpus.name}-baseline.json"
             candidate = args.out / f"{index + 1}-{corpus.name}-candidate.json"
             command = [sys.executable, "-m", "evaluation.asr.qwen3_benchmark", "--corpus", str(corpus)]
+            if formal_asr and reviewed_asr:
+                command.append("--reviewed")
             for engine, report, options in (
                 (args.baseline[0], baseline, []),
                 (args.candidate[0], candidate, ["--baseline", str(baseline)]),

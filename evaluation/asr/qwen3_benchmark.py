@@ -26,6 +26,7 @@ from evaluation.asr.mixed_metrics import (
     mixed_scores,
     mixed_tokens,
     paired_mer,
+    paired_ratio,
     paired_technical_recall,
     summarize_mixed,
 )
@@ -160,27 +161,30 @@ def compare(before, after):
             by_prompt[row["text"]].append(diff)
             if diff:
                 (gained if diff > 0 else lost).append(row["id"])
-        counts = np.array([(sum(deltas), len(deltas)) for deltas in by_prompt.values()])
-        draws = np.random.default_rng(0).integers(len(counts), size=(10_000, len(counts)))
-        sums = counts[draws].sum(axis=1)
+        paired = paired_ratio([(sum(deltas), len(deltas)) for deltas in by_prompt.values()])
         result["keywords"] = {
             "baseline": keyword_scores(previous.values()),
             "candidate": keyword_scores(targets),
             "gained_sample_ids": gained,
             "lost_sample_ids": lost,
-            "prompt_count": len(counts),
-            "recall_delta_ci95": np.percentile(sums[:, 0] / sums[:, 1], [2.5, 97.5]).tolist(),
+            "prompt_count": paired["groups"],
+            "recall_delta_ci95": paired["ci95"],
         }
     return result
 
 
-def run(directory, engine):
+def run(directory, engine, *, reviewed=False):
     started = datetime.now(UTC).isoformat()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
     source_hash = sha256(Path(sys.modules[NemotronStreamingASR.__module__].__file__))
     manifest = directory / "manifest.jsonl"
-    rows = read_rows(manifest)
-    verify_benchmark_corpus(directory, rows)
+    if reviewed:
+        from evaluation.acceptance import reviewed_asr_rows
+
+        rows = reviewed_asr_rows(manifest)
+    else:
+        rows = read_rows(manifest)
+        verify_benchmark_corpus(directory, rows)
     os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["VOICE_AGENT_LOAD_HEAVY_MODELS"] = "0"
     os.environ["VOICE_AGENT_SENSEVOICE_LANGUAGE"] = "auto"
@@ -250,10 +254,11 @@ if __name__ == "__main__":
     parser.add_argument("--engine", choices=sorted(VALID_ASR_ENGINES), required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--reviewed", action="store_true", help="Score mixed speech from a reviewed acceptance manifest")
     args = parser.parse_args()
     if args.baseline and args.baseline.resolve() == args.out.resolve():
         parser.error("--baseline and --out must be different files")
-    result = run(args.corpus, args.engine)
+    result = run(args.corpus, args.engine, reviewed=args.reviewed)
     if args.baseline:
         result["comparison"] = compare(json.loads(args.baseline.read_text(encoding="utf-8")), result)
     args.out.parent.mkdir(parents=True, exist_ok=True)

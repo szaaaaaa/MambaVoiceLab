@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
 from evaluation.acceptance import PROTOCOL, verify_lock, verify_reviewed_audio
 from evaluation.asr.build_qwen3_corpus import read_rows, sha256
 from evaluation.end_to_end.score_loopback import PAIRED_PROTOCOL, hardware_goals
@@ -50,6 +51,20 @@ def required_gates(lock, policy):
         if baseline[index] != candidate[index] or gate in policy:
             gates.append(gate)
     return gates, [baseline, candidate]
+
+
+def enough_bootstrap_clusters(name, decision):
+    if name == "asr":
+        counts = [(decision.get("paired_mer") or {}).get("groups", 0)]
+    elif name == "system":
+        counts = [row.get("clusters", 0) for row in decision.get("metrics", {}).values()]
+    elif name == "hardware":
+        counts = [
+            row.get("paired_sessions", 0) for events in decision.get("by_device", {}).values() for row in events.values()
+        ]
+    else:
+        return True
+    return min(counts, default=0) >= MINIMUM_BOOTSTRAP_CLUSTERS
 
 
 def preflight(lock_path, policy_path, reviewed):
@@ -138,6 +153,8 @@ def summarize(lock_path, policy_path, evidence):
         verdict = decision["verdict"]
         if verdict not in PASS | FAIL | {"insufficient_evidence"}:
             raise ValueError(f"Unknown verdict in {name} report: {verdict}")
+        if verdict in PASS and not enough_bootstrap_clusters(name, decision):
+            verdict = "insufficient_evidence"
         reports[name] = report
         gates[name] = {"verdict": verdict, "report": str(path), "sha256": sha256(path)}
     gates["resources"] = resource_gate(reports.get("system"), policy.get("resources", {}))

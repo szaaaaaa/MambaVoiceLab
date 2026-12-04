@@ -450,7 +450,7 @@ def test_hardware_acceptance_replays_calibrated_captures_and_checks_frozen_cohor
         max_candidate_failures=0,
         max_p95_regression_ms=30,
         minimum_p95_gain_ms=20,
-        source_sample_ids=["a", "b"],
+        source_sample_ids=list("abcdefghij"),
     )
     policy = write_json(tmp_path / "policy.json", {"hardware": {"fixture": {"response": adoption}}})
     rows = [
@@ -460,9 +460,9 @@ def test_hardware_acceptance_replays_calibrated_captures_and_checks_frozen_cohor
             speech_end_annotation="human_reviewed",
             action="respond",
             session_id=f"session-{key}",
-            sha256=key * 64,
+            sha256=f"{index:064x}",
         )
-        for key in ("a", "b")
+        for index, key in enumerate(adoption["source_sample_ids"])
     ]
     held = write_rows(tmp_path / "held.jsonl", rows)
     configurations = {"baseline": "whisper_base:melo", "candidate": "whisper_turbo:melo"}
@@ -499,6 +499,7 @@ def test_hardware_acceptance_replays_calibrated_captures_and_checks_frozen_cohor
         captures = []
         for index, ref in enumerate(rows):
             pcm = np.zeros((1000, 2))
+            pcm[0, 0] = index / 100
             pcm[arrival + index * 10 : arrival + index * 10 + 80, 1] = 0.3
             capture = tmp_path / f"{side}-{index}.wav"
             sf.write(capture, pcm, 1000)
@@ -529,9 +530,13 @@ def test_hardware_acceptance_replays_calibrated_captures_and_checks_frozen_cohor
     assert cohort["latency_delta_ms"]["p95"] == pytest.approx(-30)
     assert cohort["latency_delta_ms"]["p95_ci95"] == pytest.approx([-32, -28])
     assert acceptance_gate(paired, reports, lock, held, policy)["verdict"] == "improved"
-    incomplete = [dict(report, rows=report["rows"][:1]) for report in reports]
+    incomplete = [dict(report, rows=report["rows"][:2]) for report in reports]
+    sparse = paired_reports(*incomplete)
+    sparse_timing = sparse["by_device"]["fixture"]["response"]["latency_delta_ms"]
+    assert sparse_timing["p95"] == pytest.approx(-30)
+    assert sparse_timing["p95_ci95"] is None
     assert (
-        acceptance_gate(paired_reports(*incomplete), incomplete, lock, held, policy)["verdict"]
+        acceptance_gate(sparse, incomplete, lock, held, policy)["verdict"]
         == "insufficient_evidence"
     )
     reports[1]["rows"][0]["latency_ms"] = -50

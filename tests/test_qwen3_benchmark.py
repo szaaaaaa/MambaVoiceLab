@@ -105,7 +105,7 @@ def test_technical_suite_pairs_targets_by_prompt():
     assert change["gained_sample_ids"] == [row["id"] for row in rows]
     assert change["lost_sample_ids"] == []
     assert change["prompt_count"] == 1
-    assert change["recall_delta_ci95"] == [1.0, 1.0]
+    assert change["recall_delta_ci95"] is None
 
 
 def test_mixed_metrics_count_repeated_terms_and_negative_false_positives():
@@ -123,4 +123,4 @@ def test_mixed_metrics_count_repeated_terms_and_negative_false_positives():
     assert summary["negative_false_positive_rate"] == 1
     perfect = mixed_scores([dict(row, hypothesis=row["text"]) for row in rows])
     assert paired_mer(scores, perfect)["delta"] == -summary["mer"]
-    assert paired_technical_recall(scores, perfect) == {"delta": 0.5, "groups": 2, "ci95": [0.5, 0.5]}
+    assert paired_technical_recall(scores, perfect) == {"delta": 0.5, "groups": 2, "ci95": None}

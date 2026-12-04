@@ -10,6 +10,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import correlate, correlation_lags
 
+from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
 from evaluation.asr.build_qwen3_corpus import read_rows, sha256
 
 PROTOCOL = "calibrated-two-channel-loopback-v1"
@@ -383,7 +384,8 @@ def acceptance_gate(comparison, reports, locked, reviewed, policy_path):
     for device, event, minimum, max_failures, limit, gain, expected in goals:
         cohort = comparison["by_device"].get(device, {}).get(event, {})
         timing = cohort.get("latency_delta_ms") or {}
-        interval = timing.get("p95_ci95")
+        sessions = timing.get("clusters", 0)
+        interval = timing.get("p95_ci95") if sessions >= MINIMUM_BOOTSTRAP_CLUSTERS else None
         failures = len(cohort["candidate_failures"]) if cohort else None
         actual = scheduled[device, event]
         if set(actual) - set(expected) or len(set(actual)) != len(actual):
@@ -391,7 +393,7 @@ def acceptance_gate(comparison, reports, locked, reviewed, policy_path):
         status = "insufficient_evidence"
         if failures is not None and failures > max_failures:
             status = "regressed"
-        elif len(actual) == len(expected) and interval is not None and timing["clusters"] >= minimum:
+        elif len(actual) == len(expected) and interval is not None and sessions >= minimum:
             if interval[0] > limit:
                 status = "regressed"
             elif gain is not None and interval[1] <= -gain:
@@ -400,7 +402,7 @@ def acceptance_gate(comparison, reports, locked, reviewed, policy_path):
                 status = "noninferior"
         results.setdefault(device, {})[event] = {
             "status": status,
-            "paired_sessions": timing.get("clusters", 0),
+            "paired_sessions": sessions,
             "candidate_failures": failures,
             "p95_delta_ci95_ms": interval,
             "observed_cases": len(actual),

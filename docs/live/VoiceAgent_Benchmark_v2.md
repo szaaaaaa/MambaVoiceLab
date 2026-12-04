@@ -566,7 +566,7 @@ $$
 
 当前晋级集已固定 70 个单场景。20 条项目技术语音来自 20 个不同的文本，按发声长度各分 10 条（2.05–3.07 秒与 3.24–5.04 秒）。10 条正常结束采用 ASCEND 验证分片的真人混说。HumDial 贡献 10 条句中停顿、6 条纯停令、6 条打断后追问和 8 条附和。后面三个场景先回放同一录音中的开场问题，再在 Pi 播报时回放后续用户语音。剩余 10 条包含 3 条弱音、3 条加噪语音和 4 条纯噪声。数字回声和物理设备回环按专用协议另测。12 个多轮会话和 15 个默认冒烟用例都有独立入口。
 
-同一说话人、来源会话或原始录音在配对区间中保持同组。ASCEND 和项目技术长短问使用能量代理尾点，HumDial 使用上游语音端点，其停顿范围由原录音的能量空档推定。ASCEND 官方测试分片保留给独立验收。
+同一说话人、来源会话或原始录音在配对区间中保持同组。ASCEND 和项目技术长短问使用能量代理尾点，HumDial 使用上游语音端点，其停顿范围由原录音的能量空档推定。ASCEND 官方测试分片保留为独立描述性对照。
 
 ## 8. 回归集与独立验收集
 
@@ -1082,11 +1082,17 @@ $used = foreach ($dataset in $datasets) { '--used'; "outputs/$dataset/manifest.j
 & $py -m evaluation.asr.audit_ascend_holdout --held-out 'outputs/ascend-zh-mixed-held-out-v1' --validation-shard "$root/ascend-validation.parquet" --test-shard "$root/ascend-test.parquet" @used --out 'outputs/ascend-holdout-audit.json'
 ```
 
-ASR 组件验收使用已冻结的 `asr` 策略。以下策略的判断范围是两名留出说话人。`minimum_groups` 指说话人数。发布结论还须结合自采技术语音和系统约束。命令中的模型仅演示冻结及回放入口。
+ASR 组件验收使用已冻结的 `asr` 策略。`minimum_groups` 指有可评估混说样本的说话人数。ASR、系统时延与行为、Pareto 筛选和硬件回环的配对百分位 Bootstrap 至少需要 10 个独立组，策略可以提高最低组数。低于 10 组时保留点估计并将区间置空，依赖该区间的门禁判为证据不足。
 
 ```json
-{"asr": {"minimum_gain_pp": 2, "max_regression_pp": 1, "minimum_groups": 2}}
+{"asr": {"max_regression_pp": 1, "minimum_groups": 10}}
 ```
+
+此策略用于验证非劣效。候选减基线的配对 MER 区间上界在 +1 pp 以内时判 `noninferior`。若验收目标明确要求改善至少 2 pp，另填 `minimum_gain_pp: 2`，整个区间达到该幅度才判 `improved`。
+
+用自采真人语音做正式验收时，将录制工具生成的 `manifest.jsonl` 连同已用语料清单通过 `--reviewed <manifest.jsonl> --used <已用清单> --mode cross-speaker` 登记。使用同一个锁运行 ASR 组件，`--corpus` 指向该清单所在目录。ASR 仅对验收分片中有中英文混说的真人语句计算配对 MER，按说话人分组。
+
+下列命令保留两名 ASCEND 说话人的可复现对照。其正式判定为 `insufficient_evidence`。
 
 ```powershell
 $corpus = 'outputs/ascend-zh-mixed-held-out-v1'
@@ -1146,10 +1152,10 @@ node node_modules/vite-node/vite-node.mjs --config vitest.config.ts evaluation/e
 | 72 条合成技术表达 | Whisper base A/A | 72 条输出全部相同，CER 均为 22.47% |
 | 72 条合成技术表达 | Whisper base → Qwen3-ASR | MER 22.38% → 5.11%，24 个文本组的配对变化 95% 区间为 −22.43 至 −12.21 个百分点。术语命中 28／81 → 67／81，解码 P95 从 192 到 618 ms |
 | 137 条 ASCEND 真人混说 | Whisper base → Qwen3-ASR | MER 95.46% → 11.89%。Whisper base 个别录音重复输出抬高了 MER。这批录音来自 3 名说话人 |
-| 同一批 137 条 ASCEND 真人混说 | Whisper Turbo → Qwen3-ASR | MER 22.46% → 11.89%，配对差 −10.57 个百分点，按 3 名说话人重采样的 95% 区间 −13.53 至 −6.05 个百分点。离线解码 P95 由 323 ms 增至 1,867 ms |
+| 同一批 137 条 ASCEND 真人混说 | Whisper Turbo → Qwen3-ASR | MER 22.46% → 11.89%，配对差 −10.57 个百分点。3 名说话人的结果作描述性对照。离线解码 P95 由 323 ms 增至 1,867 ms |
 | 430 条公开与合成语音的历史同集配对 | Whisper Turbo → Qwen3-ASR | 其中 60 条合成混说、20 个文本组的 MER 为 50.91% → 6.88%，配对差 −44.02 个百分点，95% 区间 −138.26 至 +1.77 个百分点。430 条整体解码 P95 为 271 → 927 ms。混说收益的区间跨零，需结合真人样本判断 |
 
-ASR 离线组件验收已冻结 Whisper Turbo 与 Qwen3-ASR 及 2 个百分点的 MER 改善门槛，再运行 200 条 ASCEND 测试留出。MER 为 18.45% → 11.80%，差值 −6.64 个百分点，按两名说话人重采样的 95% 区间为 −6.87 至 −6.36 个百分点，达到本次组件门槛。两名说话人的 MER 分别为 21.78% → 15.42% 和 15.66% → 8.78%。同一批离线解码 P95 为 301 → 1,564 ms，两边均无执行错误。报告见 `outputs/benchmark-v21/asr-held-out-ascend-v1/result/acceptance.json`。结论只覆盖这两名说话人的语音识别质量，实时上线还需系统门槛和真人技术语音证据。
+Whisper Turbo 与 Qwen3-ASR 在 200 条 ASCEND 测试留出上的 MER 为 18.45% → 11.80%，差值 −6.64 个百分点。两名说话人的 MER 分别为 21.78% → 15.42% 和 15.66% → 8.78%。同一批离线解码 P95 为 301 → 1,564 ms，两边均无执行错误。历史产物 `outputs/benchmark-v21/asr-held-out-ascend-v1/result/acceptance.json` 保留了旧判定。按现行门禁，两名说话人的数据只作描述性对照，ASR 验收判为证据不足。
 
 ASR 多语料报告已用 Whisper base → Whisper Turbo 验证。72 条合成技术语音的 MER 为 22.38% → 6.69%，术语逐次命中为 28／81 → 64／81，离线解码 P95 为 239 → 244 ms。137 条 ASCEND 验证录音的 MER 为 95.46% → 22.46%，解码 P95 为 445 → 340 ms。两套语料单独给出差值和分组区间，报告见 `outputs/benchmark-v21/asr-multicorpus-base-turbo-v1/comparison.json`。
 
@@ -1286,7 +1292,7 @@ Windows 显存采样已在 RTX 5070 Laptop（驱动 591.86）验证。64 MiB 的
 
 | 评测对象 | 用于当前判断的本地报告 | 正式验收还需的证据 |
 |---|---|---|
-| ASR | `asr-held-out-ascend-v1/result/acceptance.json`、`asr-turbo-vs-qwen3-ascend-validation/`、`asr-ab/ascend-test-200-audit.json` | 200 条 ASCEND 已完成离线组件验收。还需自采真人技术语音和系统验收。 |
+| ASR | `asr-held-out-ascend-v1/result/acceptance.json`、`asr-turbo-vs-qwen3-ascend-validation/`、`asr-ab/ascend-test-200-audit.json` | 200 条 ASCEND 提供两名说话人的描述性对照。正式验收需要足够独立说话人的真人技术语音及系统验收。 |
 | TTS | `tts-seed-expanded-130/paired.json`、`tts-held-out-technical-v1/seed-paired.json`、`tts-held-out-technical-v1/timing-paired.json`、`tts-isolated-timing-v1/paired.json`、`tts-streamed-pi-v2/paired.json`、`tts-held-out-seed-v1/seed-paired-cpu.json` | 独立技术听评表。发音和自然度由听评者评定。 |
 | 判停与句中停顿 | `system-70-eot-ab/paired/comparison.json` | 用人工复核尾点的独立语音重跑；晋级主目标仍缺改善证据。 |
 | 打断、附和、多轮及组合 | `humdial-system-ab/comparison.json`、`conversation-system-ab-12/comparison.json`、`combination-realtime-v2/comparison.json` | 20 组独立真人会话和实际播放停声证据。现有两套 ASR 在 56 轮均有 19 个失败。 |

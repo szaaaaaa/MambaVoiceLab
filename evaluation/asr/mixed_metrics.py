@@ -8,6 +8,8 @@ import numpy as np
 from jiwer import process_words
 from zhconv import convert
 
+from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
+
 TOKEN = re.compile(r"[\u3400-\u9fff]|[a-z]+[a-z0-9]*(?:['-][a-z0-9]+)*|[0-9]+(?:\.[0-9]+)*|[^\W_]")
 LATIN_WORD = re.compile(r"[a-z].*")
 
@@ -147,7 +149,7 @@ def paired_ratio(group_counts):
     counts = np.array(list(group_counts))
     edits, units = counts.sum(axis=0)
     interval = None
-    if len(counts) > 1:
+    if len(counts) >= MINIMUM_BOOTSTRAP_CLUSTERS:
         rng = np.random.default_rng(0)
         draws = rng.integers(len(counts), size=(10_000, len(counts)))
         totals = counts[draws].sum(axis=1)

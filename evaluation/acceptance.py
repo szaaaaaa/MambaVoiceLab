@@ -6,8 +6,10 @@ import json
 import subprocess
 from pathlib import Path
 
+import soundfile as sf
+
 from evaluation.asr.build_qwen3_corpus import read_rows, sha256
-from evaluation.asr.mixed_metrics import mixed_tokens
+from evaluation.asr.mixed_metrics import LATIN_WORD, mixed_tokens
 from inference.model_hub import REPO_ROOT
 
 PROTOCOL = "voice-agent-acceptance-lock-v1"
@@ -204,22 +206,69 @@ def asr_holdout(manifest, report_path):
     return {"manifest_sha256": corpus, "audit_sha256": sha256(report_path), "samples": report["samples"]}
 
 
+def reviewed_asr_rows(manifest):
+    root = manifest.resolve().parent
+    selected = []
+    for row in read_rows(manifest):
+        if row["split"] != "acceptance" or row["action"] == "ignore":
+            continue
+        tokens = mixed_tokens(row["reference"])
+        has_latin = any(LATIN_WORD.fullmatch(word) for word in tokens)
+        has_han = any("\u3400" <= word <= "\u9fff" for word in tokens)
+        if not (has_latin and has_han):
+            continue
+        if row["speech_end_annotation"] != "human_reviewed" or not row.get("speaker_id") or not row.get("session_id"):
+            raise ValueError(f"Reviewed ASR sample lacks speaker, session, or human review: {row['sample_id']}")
+        verify_reviewed_audio(root, row)
+        info = sf.info(root / row["audio"])
+        if (info.samplerate, info.channels, info.subtype) != (16000, 1, "PCM_16") or not info.frames:
+            raise ValueError(f"Invalid reviewed PCM: {row['sample_id']}")
+        selected.append(
+            dict(
+                id=row["sample_id"],
+                wav=row["audio"],
+                samples=info.frames,
+                sha256=row["sha256"],
+                source="reviewed",
+                speaker_id=row["speaker_id"],
+                session_id=row["session_id"],
+                category="mixed",
+                text=row["reference"],
+            )
+        )
+    if not selected:
+        raise ValueError("Reviewed ASR acceptance needs mixed Chinese-English utterances")
+    if len({(row["session_id"], row["speaker_id"]) for row in selected}) != len({row["session_id"] for row in selected}):
+        raise ValueError("Reviewed ASR acceptance needs sessions with one speaker each")
+    return selected
+
+
 def verify_asr_lock(path, manifest, policy, baseline, candidate):
     from evaluation.asr.build_ascend_corpus import SPLITS
 
     frozen = json.loads(path.read_text(encoding="utf-8"))
     expected = lock_identity(None, policy, baseline, candidate)
+    selection = frozen.get("asr", {})
+    corpus = sha256(manifest)
+    if selection.get("source") == "reviewed":
+        audit = frozen.get("audit", {})
+        audited = (
+            frozen.get("manifest_sha256") == corpus
+            and audit.get("mode") == "cross-speaker"
+            and audit.get("used_inventory_hashes")
+        )
+    else:
+        audited = corpus == SPLITS["test"][1] and selection.get("audit_sha256")
     if (
         any(frozen.get(key) != value for key, value in expected.items())
-        or frozen.get("asr", {}).get("manifest_sha256") != SPLITS["test"][1]
-        or sha256(manifest) != SPLITS["test"][1]
-        or not frozen["asr"].get("audit_sha256")
+        or selection.get("manifest_sha256") != corpus
+        or not audited
     ):
         raise ValueError("ASR acceptance lock mismatch")
     return sha256(path)
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reviewed", type=Path)
     parser.add_argument("--used", action="append", type=Path)
@@ -244,10 +293,19 @@ if __name__ == "__main__":
     if all(system):
         result["audit"] = audit(args.reviewed, args.used, args.mode)
     policy = json.loads(args.policy.read_text(encoding="utf-8"))
-    if any((args.asr_held_out, args.asr_audit, "asr" in policy)):
+    if args.asr_held_out or args.asr_audit:
         if not (args.asr_held_out and args.asr_audit and policy.get("asr")):
             parser.error("An ASR gate needs --asr-held-out, --asr-audit and an ASR policy")
         result["asr"] = asr_holdout(args.asr_held_out, args.asr_audit)
+    elif "asr" in policy:
+        if not policy["asr"] or not all(system) or args.mode != "cross-speaker":
+            parser.error("An ASR gate needs an ASR policy and an audited ASCEND or reviewed cross-speaker holdout")
+        selected = reviewed_asr_rows(args.reviewed)
+        result["asr"] = {
+            "source": "reviewed",
+            "manifest_sha256": result["manifest_sha256"],
+            "samples": len(selected),
+        }
     tts_scopes = {"tts", "listening"} & policy.keys()
     if any((args.tts_held_out, args.tts_used, tts_scopes)):
         if not (args.tts_held_out and args.tts_used and len(tts_scopes) == 1):
@@ -260,3 +318,7 @@ if __name__ == "__main__":
         parser.error("Provide a system, ASR or TTS gate to freeze")
     with args.out.open("x", encoding="utf-8") as file:
         json.dump(result, file, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    main()
