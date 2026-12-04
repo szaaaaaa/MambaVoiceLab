@@ -315,6 +315,7 @@ def create_app(
             "preload": runtime.preload_status(),
             "observers_connected": len(observers),
             "audio_capture_active": daemon.is_capturing,
+            "audio_output": daemon.output_health,
             "dictation_active": dictation.active,
         }
 
@@ -606,6 +607,8 @@ def create_app(
                             "p_non_floor_feedback": round(pred.p_non_floor_feedback, 4),
                             "assistant_speaking": sess.assistant_speaking,
                             "adapter_version": pred.adapter_version,
+                            "feature_source": asr_out.feature_source,
+                            "feature_dim": int(asr_out.encoder_taps.shape[-1]),
                             "step_ms": round(pred.inference_time_ms, 3),
                         },
                     )
@@ -694,6 +697,7 @@ def create_app(
                             char_end=chunk.char_end,
                             sample_rate=chunk.sample_rate,
                             output_device=output_device,
+                            sentence_index=sentence_index,
                         )
                         sess = runtime.get_session(envelope.session_id)
                         sess.assistant_speaking = cursor.mode in ("playing", "ducked")

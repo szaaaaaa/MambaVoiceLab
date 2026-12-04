@@ -9,6 +9,7 @@
     "apps/**/*.ts",
     "apps/**/*.tsx",
     "packages/**/*.ts",
+    "evaluation/**/*.ts",
     "tests/**/*.ts"
   ],
   "exclude": ["node_modules", "dist", "out"]

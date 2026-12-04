@@ -1,0 +1,101 @@
+﻿sample_id	session_id	turn_index	action	audio	task
+held-conversation-01-1	held-conversation-01	1	respond	audio/held-conversation-01-1.wav	用自己的话请助手介绍 PostgreSQL 的 VACUUM，让它给出较完整的解释。
+held-conversation-01-2	held-conversation-01	2	keep_playing	audio/held-conversation-01-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-01-3	held-conversation-01	3	interrupt_then_respond	audio/held-conversation-01-3.wav	在播报中打断，换成后续问题：给出判断是否需要先处理长事务的例子。
+held-conversation-01-4	held-conversation-01	4	stop	audio/held-conversation-01-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-01-5	held-conversation-01	5	wait_then_respond	audio/held-conversation-01-5.wav	播放停下后重新开口，问 PostgreSQL 的 VACUUM 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-02-1	held-conversation-02	1	respond	audio/held-conversation-02-1.wav	用自己的话请助手介绍 异步 Python 的 task group，让它给出较完整的解释。
+held-conversation-02-2	held-conversation-02	2	interrupt_then_respond	audio/held-conversation-02-2.wav	在讲解中打断，把问题缩小到：其中一个任务失败后其余任务会怎样。
+held-conversation-02-3	held-conversation-02	3	interrupt_then_respond	audio/held-conversation-02-3.wav	在播报中打断，换成后续问题：把例子限定到一个超时和一个正常结果。
+held-conversation-02-4	held-conversation-02	4	stop	audio/held-conversation-02-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-02-5	held-conversation-02	5	wait_then_respond	audio/held-conversation-02-5.wav	播放停下后重新开口，问 异步 Python 的 task group 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-03-1	held-conversation-03	1	respond	audio/held-conversation-03-1.wav	用自己的话请助手介绍 gRPC 的 deadline，让它给出较完整的解释。
+held-conversation-03-2	held-conversation-03	2	keep_playing	audio/held-conversation-03-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-03-3	held-conversation-03	3	interrupt_then_respond	audio/held-conversation-03-3.wav	在播报中打断，换成后续问题：补问服务端应该怎样传播取消信号。
+held-conversation-03-4	held-conversation-03	4	stop	audio/held-conversation-03-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-03-5	held-conversation-03	5	wait_then_respond	audio/held-conversation-03-5.wav	播放停下后重新开口，问 gRPC 的 deadline 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-04-1	held-conversation-04	1	respond	audio/held-conversation-04-1.wav	用自己的话请助手介绍 反向代理的 upstream 重连，让它给出较完整的解释。
+held-conversation-04-2	held-conversation-04	2	interrupt_then_respond	audio/held-conversation-04-2.wav	在讲解中打断，把问题缩小到：仅在连接刚建立时失败该查哪里。
+held-conversation-04-3	held-conversation-04	3	interrupt_then_respond	audio/held-conversation-04-3.wav	在播报中打断，换成后续问题：让助手列出可以区分连接问题和响应问题的信号。
+held-conversation-04-4	held-conversation-04	4	stop	audio/held-conversation-04-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-04-5	held-conversation-04	5	wait_then_respond	audio/held-conversation-04-5.wav	播放停下后重新开口，问 反向代理的 upstream 重连 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-05-1	held-conversation-05	1	respond	audio/held-conversation-05-1.wav	用自己的话请助手介绍 Kubernetes 的 startup probe，让它给出较完整的解释。
+held-conversation-05-2	held-conversation-05	2	keep_playing	audio/held-conversation-05-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-05-3	held-conversation-05	3	interrupt_then_respond	audio/held-conversation-05-3.wav	在播报中打断，换成后续问题：追问启动需要两分钟时怎样设置。
+held-conversation-05-4	held-conversation-05	4	stop	audio/held-conversation-05-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-05-5	held-conversation-05	5	wait_then_respond	audio/held-conversation-05-5.wav	播放停下后重新开口，问 Kubernetes 的 startup probe 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-06-1	held-conversation-06	1	respond	audio/held-conversation-06-1.wav	用自己的话请助手介绍 事务日志中的 WAL，让它给出较完整的解释。
+held-conversation-06-2	held-conversation-06	2	interrupt_then_respond	audio/held-conversation-06-2.wav	在讲解中打断，把问题缩小到：断电恢复时先重放哪部分。
+held-conversation-06-3	held-conversation-06	3	interrupt_then_respond	audio/held-conversation-06-3.wav	在播报中打断，换成后续问题：补一个已经提交和从未提交的对照例子。
+held-conversation-06-4	held-conversation-06	4	stop	audio/held-conversation-06-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-06-5	held-conversation-06	5	wait_then_respond	audio/held-conversation-06-5.wav	播放停下后重新开口，问 事务日志中的 WAL 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-07-1	held-conversation-07	1	respond	audio/held-conversation-07-1.wav	用自己的话请助手介绍 文本生成里的 temperature，让它给出较完整的解释。
+held-conversation-07-2	held-conversation-07	2	keep_playing	audio/held-conversation-07-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-07-3	held-conversation-07	3	interrupt_then_respond	audio/held-conversation-07-3.wav	在播报中打断，换成后续问题：追问固定随机种子后能否复现。
+held-conversation-07-4	held-conversation-07	4	stop	audio/held-conversation-07-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-07-5	held-conversation-07	5	wait_then_respond	audio/held-conversation-07-5.wav	播放停下后重新开口，问 文本生成里的 temperature 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-08-1	held-conversation-08	1	respond	audio/held-conversation-08-1.wav	用自己的话请助手介绍 流式识别的 endpoint，让它给出较完整的解释。
+held-conversation-08-2	held-conversation-08	2	interrupt_then_respond	audio/held-conversation-08-2.wav	在讲解中打断，把问题缩小到：词还没说完但语音突然变轻会怎样。
+held-conversation-08-3	held-conversation-08	3	interrupt_then_respond	audio/held-conversation-08-3.wav	在播报中打断，换成后续问题：请用日常中文描述何时应该等待。
+held-conversation-08-4	held-conversation-08	4	stop	audio/held-conversation-08-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-08-5	held-conversation-08	5	wait_then_respond	audio/held-conversation-08-5.wav	播放停下后重新开口，问 流式识别的 endpoint 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-09-1	held-conversation-09	1	respond	audio/held-conversation-09-1.wav	用自己的话请助手介绍 蓝牙耳机的通话模式，让它给出较完整的解释。
+held-conversation-09-2	held-conversation-09	2	keep_playing	audio/held-conversation-09-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-09-3	held-conversation-09	3	interrupt_then_respond	audio/held-conversation-09-3.wav	在播报中打断，换成后续问题：追问为什么文字识别开始漏句尾。
+held-conversation-09-4	held-conversation-09	4	stop	audio/held-conversation-09-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-09-5	held-conversation-09	5	wait_then_respond	audio/held-conversation-09-5.wav	播放停下后重新开口，问 蓝牙耳机的通话模式 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-10-1	held-conversation-10	1	respond	audio/held-conversation-10-1.wav	用自己的话请助手介绍 远端协作中的 jitter buffer，让它给出较完整的解释。
+held-conversation-10-2	held-conversation-10	2	interrupt_then_respond	audio/held-conversation-10-2.wav	在讲解中打断，把问题缩小到：缓冲如何应对音频包到达顺序乱掉。
+held-conversation-10-3	held-conversation-10	3	interrupt_then_respond	audio/held-conversation-10-3.wav	在播报中打断，换成后续问题：请补问哪些日志可以验证乱序。
+held-conversation-10-4	held-conversation-10	4	stop	audio/held-conversation-10-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-10-5	held-conversation-10	5	wait_then_respond	audio/held-conversation-10-5.wav	播放停下后重新开口，问 远端协作中的 jitter buffer 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-11-1	held-conversation-11	1	respond	audio/held-conversation-11-1.wav	用自己的话请助手介绍 Prometheus histogram，让它给出较完整的解释。
+held-conversation-11-2	held-conversation-11	2	keep_playing	audio/held-conversation-11-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-11-3	held-conversation-11	3	interrupt_then_respond	audio/held-conversation-11-3.wav	在播报中打断，换成后续问题：补问怎样从 bucket 算出汇总值。
+held-conversation-11-4	held-conversation-11	4	stop	audio/held-conversation-11-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-11-5	held-conversation-11	5	wait_then_respond	audio/held-conversation-11-5.wav	播放停下后重新开口，问 Prometheus histogram 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-12-1	held-conversation-12	1	respond	audio/held-conversation-12-1.wav	用自己的话请助手介绍 Linux 的 file descriptor，让它给出较完整的解释。
+held-conversation-12-2	held-conversation-12	2	interrupt_then_respond	audio/held-conversation-12-2.wav	在讲解中打断，把问题缩小到：进程达到上限时系统报错是什么样。
+held-conversation-12-3	held-conversation-12	3	interrupt_then_respond	audio/held-conversation-12-3.wav	在播报中打断，换成后续问题：要求举例区分单进程和系统限制。
+held-conversation-12-4	held-conversation-12	4	stop	audio/held-conversation-12-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-12-5	held-conversation-12	5	wait_then_respond	audio/held-conversation-12-5.wav	播放停下后重新开口，问 Linux 的 file descriptor 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-13-1	held-conversation-13	1	respond	audio/held-conversation-13-1.wav	用自己的话请助手介绍 HTTP 条件请求的 ETag，让它给出较完整的解释。
+held-conversation-13-2	held-conversation-13	2	keep_playing	audio/held-conversation-13-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-13-3	held-conversation-13	3	interrupt_then_respond	audio/held-conversation-13-3.wav	在播报中打断，换成后续问题：追问经过代理压缩后是否还能复用。
+held-conversation-13-4	held-conversation-13	4	stop	audio/held-conversation-13-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-13-5	held-conversation-13	5	wait_then_respond	audio/held-conversation-13-5.wav	播放停下后重新开口，问 HTTP 条件请求的 ETag 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-14-1	held-conversation-14	1	respond	audio/held-conversation-14-1.wav	用自己的话请助手介绍 Git 的 reflog，让它给出较完整的解释。
+held-conversation-14-2	held-conversation-14	2	interrupt_then_respond	audio/held-conversation-14-2.wav	在讲解中打断，把问题缩小到：误删本地提交后怎么找原来的位置。
+held-conversation-14-3	held-conversation-14	3	interrupt_then_respond	audio/held-conversation-14-3.wav	在播报中打断，换成后续问题：补问操作前要记录哪个引用。
+held-conversation-14-4	held-conversation-14	4	stop	audio/held-conversation-14-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-14-5	held-conversation-14	5	wait_then_respond	audio/held-conversation-14-5.wav	播放停下后重新开口，问 Git 的 reflog 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-15-1	held-conversation-15	1	respond	audio/held-conversation-15-1.wav	用自己的话请助手介绍 OAuth 的 refresh token，让它给出较完整的解释。
+held-conversation-15-2	held-conversation-15	2	keep_playing	audio/held-conversation-15-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-15-3	held-conversation-15	3	interrupt_then_respond	audio/held-conversation-15-3.wav	在播报中打断，换成后续问题：追问两台设备同时刷新会发生什么。
+held-conversation-15-4	held-conversation-15	4	stop	audio/held-conversation-15-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-15-5	held-conversation-15	5	wait_then_respond	audio/held-conversation-15-5.wav	播放停下后重新开口，问 OAuth 的 refresh token 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-16-1	held-conversation-16	1	respond	audio/held-conversation-16-1.wav	用自己的话请助手介绍 网页的 Content Security Policy，让它给出较完整的解释。
+held-conversation-16-2	held-conversation-16	2	interrupt_then_respond	audio/held-conversation-16-2.wav	在讲解中打断，把问题缩小到：浏览器怎么判断某段资源能否加载。
+held-conversation-16-3	held-conversation-16	3	interrupt_then_respond	audio/held-conversation-16-3.wav	在播报中打断，换成后续问题：要求定位只在测试环境出现的配置差异。
+held-conversation-16-4	held-conversation-16	4	stop	audio/held-conversation-16-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-16-5	held-conversation-16	5	wait_then_respond	audio/held-conversation-16-5.wav	播放停下后重新开口，问 网页的 Content Security Policy 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-17-1	held-conversation-17	1	respond	audio/held-conversation-17-1.wav	用自己的话请助手介绍 本地模型权重的 safetensors，让它给出较完整的解释。
+held-conversation-17-2	held-conversation-17	2	keep_playing	audio/held-conversation-17-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-17-3	held-conversation-17	3	interrupt_then_respond	audio/held-conversation-17-3.wav	在播报中打断，换成后续问题：追问冷启动时如何观察页缓存。
+held-conversation-17-4	held-conversation-17	4	stop	audio/held-conversation-17-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-17-5	held-conversation-17	5	wait_then_respond	audio/held-conversation-17-5.wav	播放停下后重新开口，问 本地模型权重的 safetensors 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-18-1	held-conversation-18	1	respond	audio/held-conversation-18-1.wav	用自己的话请助手介绍 向量索引的 HNSW，让它给出较完整的解释。
+held-conversation-18-2	held-conversation-18	2	interrupt_then_respond	audio/held-conversation-18-2.wav	在讲解中打断，把问题缩小到：查询时调大 efSearch 会改变什么。
+held-conversation-18-3	held-conversation-18	3	interrupt_then_respond	audio/held-conversation-18-3.wav	在播报中打断，换成后续问题：请结合召回率和延迟举一个选择例子。
+held-conversation-18-4	held-conversation-18	4	stop	audio/held-conversation-18-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-18-5	held-conversation-18	5	wait_then_respond	audio/held-conversation-18-5.wav	播放停下后重新开口，问 向量索引的 HNSW 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-19-1	held-conversation-19	1	respond	audio/held-conversation-19-1.wav	用自己的话请助手介绍 消息流里的 watermark，让它给出较完整的解释。
+held-conversation-19-2	held-conversation-19	2	keep_playing	audio/held-conversation-19-2.wav	在讲解中简短附和，表示正在听。用自己的表述。
+held-conversation-19-3	held-conversation-19	3	interrupt_then_respond	audio/held-conversation-19-3.wav	在播报中打断，换成后续问题：追问能否允许一部分迟到但不重复计数。
+held-conversation-19-4	held-conversation-19	4	stop	audio/held-conversation-19-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-19-5	held-conversation-19	5	wait_then_respond	audio/held-conversation-19-5.wav	播放停下后重新开口，问 消息流里的 watermark 在什么情况下不适用。保留一次自然的句中停顿。
+held-conversation-20-1	held-conversation-20	1	respond	audio/held-conversation-20-1.wav	用自己的话请助手介绍 代理程序的 circuit breaker，让它给出较完整的解释。
+held-conversation-20-2	held-conversation-20	2	interrupt_then_respond	audio/held-conversation-20-2.wav	在讲解中打断，把问题缩小到：打开以后什么时候可以试探性恢复。
+held-conversation-20-3	held-conversation-20	3	interrupt_then_respond	audio/held-conversation-20-3.wav	在播报中打断，换成后续问题：请解释如何避免多个实例一起重试。
+held-conversation-20-4	held-conversation-20	4	stop	audio/held-conversation-20-4.wav	对着正在播报的助手明确要求暂停，随后保持安静，不追加问题。用自己的表述。
+held-conversation-20-5	held-conversation-20	5	wait_then_respond	audio/held-conversation-20-5.wav	播放停下后重新开口，问 代理程序的 circuit breaker 在什么情况下不适用。保留一次自然的句中停顿。

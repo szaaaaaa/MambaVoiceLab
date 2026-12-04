@@ -1,0 +1,61 @@
+id	category	text	source_set	text_group_id	condition
+held-tech-001	mixed	训练时先冻结 encoder 的前四层，第二阶段再解冻 LayerNorm，方便比较收敛曲线。	project-held-technical	held-tech-001	ml
+held-tech-002	mixed	decoder 每生成一个 token 都会更新 KV cache，已经处理的前缀可以直接复用。	project-held-technical	held-tech-002	ml
+held-tech-003	mixed	遇到特别长的输入，把 sliding window 的 stride 和窗口大小分别记下来。	project-held-technical	held-tech-003	ml
+held-tech-004	mixed	Transformer 里两个残差分支用同一数据类型，避免在相加前隐式转换。	project-held-technical	held-tech-004	ml
+held-tech-005	mixed	给 attention mask 加单元测试，覆盖右侧 padding、空前缀和只剩一个 token 的情况。	project-held-technical	held-tech-005	ml
+held-tech-006	mixed	这次 ablation 保留学习率和随机种子，只跳过 feature projection 这一层。	project-held-technical	held-tech-006	ml
+held-tech-007	mixed	如果 batch normalization 的运行统计量发生变化，复测要按 eval mode 冻结。	project-held-technical	held-tech-007	ml
+held-tech-008	mixed	beam search 的候选更宽时可能增加延迟，记得把 beam width 和解码耗时一起记录。	project-held-technical	held-tech-008	ml
+held-tech-009	mixed	用 LoRA 做对照时复查目标层和 rank，再看看没改的层是否保持冻结。	project-held-technical	held-tech-009	ml
+held-tech-010	mixed	先把一条短样本的 logits 保存下来，再比较新旧导出结果的最大绝对误差。	project-held-technical	held-tech-010	ml
+held-tech-011	mixed	WebSocket 重连后要等 session.init 返回，再开始发送新的 PCM 音频。	project-held-technical	held-tech-011	protocol
+held-tech-012	mixed	同一条 JSON 日志里保留 request_id 和 generation_id，方便定位哪次请求被取消。	project-held-technical	held-tech-012	protocol
+held-tech-013	mixed	连接超时先看 DNS 和 TLS 这两个阶段，再检查应用层有没有回心跳。	project-held-technical	held-tech-013	protocol
+held-tech-014	mixed	如果程序返回 HTTP 429，把 Retry-After 和请求次数写进报告，检查重试是否叠加。	project-held-technical	held-tech-014	protocol
+held-tech-015	mixed	gRPC 流结束前要发送最后一段状态，客户端据此区分正常关闭和传输断开。	project-held-technical	held-tech-015	protocol
+held-tech-016	mixed	读取缓存之前校验 ETag，版本发生变化时允许完整下载一次。	project-held-technical	held-tech-016	protocol
+held-tech-017	zh	端口从 8765 改到 8766 之后，记得同时核对后端日志和客户端配置。	project-held-technical	held-tech-017	protocol
+held-tech-018	mixed	收到 cancel_ack 以后，观察播放队列中是否还有旧 generation 的数据。	project-held-technical	held-tech-018	protocol
+held-tech-019	mixed	如果 payload 带空数组，保留这个字段，客户端会用它判断请求是否完整。	project-held-technical	held-tech-019	protocol
+held-tech-020	mixed	把 HTTP 响应时间与 WebSocket 首条消息分开计时，两者覆盖的等待阶段不同。	project-held-technical	held-tech-020	protocol
+held-tech-021	mixed	导出 database 快照前先读取 schema version，把字段变化和迁移脚本放在同一提交。	project-held-technical	held-tech-021	data
+held-tech-022	mixed	把期望文字和实际音频分开保存，用 SHA-256 核对每个 WAV 是否被替换。	project-held-technical	held-tech-022	data
+held-tech-023	mixed	同一个 speaker 的录音不要跨到另一侧，session ID 还应该记录采集日期。	project-held-technical	held-tech-023	data
+held-tech-024	mixed	导入 CSV 时先检查 UTF-8 编码，再核对双引号里的逗号能否正确解析。	project-held-technical	held-tech-024	data
+held-tech-025	mixed	把文本按来源生成 manifest，后续切分时保留 file_id 和原始录音的范围。	project-held-technical	held-tech-025	data
+held-tech-026	mixed	如果清单引用的是同一个音频的噪声版本，用 parent_audio_id 把它们关联起来。	project-held-technical	held-tech-026	data
+held-tech-027	mixed	新脚本增加了一列 sample_rate，历史 TSV 缺少这列的情况也要跑一遍。	project-held-technical	held-tech-027	data
+held-tech-028	mixed	合并了两个评测集之后，用 normalization 检查看起来不同的重复文本。	project-held-technical	held-tech-028	data
+held-tech-029	mixed	试听前用固定 seed 打乱顺序，先记录 A 和 B 的位置，再拷贝 WAV。	project-held-technical	held-tech-029	data
+held-tech-030	mixed	先保存 bootstrap 的分组定义，再记录每个区间用了多少独立会话。	project-held-technical	held-tech-030	data
+held-tech-031	mixed	麦克风拿到的是 48 kHz 双声道，先选择说话者的那一轨，再重采样到 16 kHz。	project-held-technical	held-tech-031	audio
+held-tech-032	mixed	把麦克风静音门限设到 −45 dBFS 前，先测十秒钟的环境噪声。	project-held-technical	held-tech-032	audio
+held-tech-033	mixed	播报时检测到 barge-in，先记下用户发声的起点，再测声音实际停下的时间。	project-held-technical	held-tech-033	audio
+held-tech-034	mixed	播放片段通常只等一帧就进队列，buffer 变长时应检查 p95 是否被少数录音抬高。	project-held-technical	held-tech-034	audio
+held-tech-035	mixed	测试回声时同时保存 far-end 和 near-end，后面才能对齐两条读数。	project-held-technical	held-tech-035	audio
+held-tech-036	mixed	当前录音的 PCM 采用十六位小端序；读到其他位宽时需要按采样格式转换。	project-held-technical	held-tech-036	audio
+held-tech-037	mixed	耳机改用 Bluetooth 以后重新做一次回环校准，看看缓冲有没有引入额外延迟。	project-held-technical	held-tech-037	audio
+held-tech-038	mixed	把 VAD 的 hangover 从二百毫秒调到三百毫秒，先复测低声说话和连续短词。	project-held-technical	held-tech-038	audio
+held-tech-039	mixed	播放的第一个 chunk 可能是静音，请按实际有声采样的位置算首音。	project-held-technical	held-tech-039	audio
+held-tech-040	zh	我先把这段录音听一遍，着重检查最后一句有没有漏字，以及两段之间是不是停得太久。	project-held-technical	held-tech-040	audio
+held-tech-041	mixed	CUDA 从 12.4 切到 12.6 后，先跑一次同样的 kernel，核对显存峰值和输出精度。	project-held-technical	held-tech-041	numbers
+held-tech-042	mixed	模型权重保留 BF16，计算结果转成 FP32，再做小数点后四位的对照。	project-held-technical	held-tech-042	numbers
+held-tech-043	mixed	显存预算设为 7.5 GiB，应用占用 5.8 GiB 时还要计入浏览器和桌面进程。	project-held-technical	held-tech-043	numbers
+held-tech-044	mixed	P50 从 0.82 秒升到 0.91 秒，P95 从 1.31 秒变成 1.28 秒，两项都要保留。	project-held-technical	held-tech-044	numbers
+held-tech-045	mixed	三个 MOS 评分分别是 4、4 和 5，打开中文原句核对重音，再揭盲。	project-held-technical	held-tech-045	numbers
+held-tech-046	mixed	机器内存有 32 GB，启动两个 worker 时，先看每个进程的 RSS 是否超过 6 GB。	project-held-technical	held-tech-046	numbers
+held-tech-047	mixed	运行二十次之后总 RTF 是 0.62，逐轮最大值是 0.89，旁边注明音频长度。	project-held-technical	held-tech-047	numbers
+held-tech-048	mixed	开启 int8 后把最大 batch size 设成 12，再测输入序列长度 256 和 512 两档。	project-held-technical	held-tech-048	numbers
+held-tech-049	mixed	环境的 SNR 设成 5 dB 和 15 dB 两档，同一条人声各留一份原始录音。	project-held-technical	held-tech-049	numbers
+held-tech-050	zh	合成音量设为百分之七十五，语速先用零点九五倍。试听发现尾音太轻，再单独检查限制器。	project-held-technical	held-tech-050	numbers
+held-tech-051	mixed	我们要验证的是 encoder 的新实现能否缩短处理时间。先用同一批输入比较首段和尾段，再把中途多出来的重算次数单独列出来。最后检查混说术语，确认加速之后识别出的对象仍然一致。	project-held-technical	held-tech-051	long
+held-tech-052	mixed	先用同一个 session 跑两组多轮测试。助手播报第一句的时候插话，把原来的 database 连接问题改成请求排查 Redis。接下来检查旧的播报是否停止、新的提交是否只有一次，以及能不能继续追问。	project-held-technical	held-tech-052	long
+held-tech-053	mixed	处理 WebSocket 的断开问题时，先核对报错发生的阶段，再看连接是否经过 proxy。如果两台机器的日志时间不同，先用同一个 request ID 对齐事件，然后分别记录客户端和服务端各自的超时配置。	project-held-technical	held-tech-053	long
+held-tech-054	mixed	这组录音有些句子中间会停一会儿。先确认 VAD 看到了重新开口的那一帧，再核对 EOT 是在哪个时刻提交的。对说完后确实需要回应的样本，另外统计从尾音到 TTS 内容句的等待时间。	project-held-technical	held-tech-054	long
+held-tech-055	mixed	评测 Transformer 的不同版本时，推理参数和显卡应该保持一致。先排除 KV cache 是否命中带来的差别，然后用同一组长短输入比较延迟。报告还要写清候选是否改了精度或回退到 CPU。	project-held-technical	held-tech-055	long
+held-tech-056	mixed	为了复现这次故障，我先保存一条可以稳定触发的 WAV，再导出对应的 JSON 事件。下一轮只换掉 ASR 引擎，并保证播放队列和回复脚本一致。这样看到回归时能查到是哪一段开始偏离。	project-held-technical	held-tech-056	long
+held-tech-057	mixed	耳机和外放要各跑一轮打断测试。外放时把两条录音对齐，检查用户近端语音有没有被回声门控压掉。耳机那轮则观察软件发出 cancel 后，缓冲区里还有多少旧声音没有播完。	project-held-technical	held-tech-057	long
+held-tech-058	mixed	对混说的 TTS 文本，我会同时检查短命令和比较长的技术解释。短命令主要听 encoder、decoder 这对词能不能区分。长解释还要听标点处的停顿、缩写的读法，以及数字单位有没有粘在一起。	project-held-technical	held-tech-058	long
+held-tech-059	mixed	模型升级以后先跑冻结的回归套件，再决定是否进入独立验收。只有确定配置后才打开 holdout 的结果。通过率变化之外，文档还要保留新增失败的 ID，并让同事能按源音频复查。	project-held-technical	held-tech-059	long
+held-tech-060	zh	这里有两处故障可能影响用户听到的答复。第一处是旧声音会不会在新问题之后重现，第二处是助手是否把用户的附和误当成命令。先逐条回看日志，把自然说话和录音里的背景声分别对照。	project-held-technical	held-tech-060	long

@@ -6,6 +6,13 @@ import soundfile as sf
 
 from evaluation.asr import build_public_corpus
 from evaluation.asr.build_qwen3_corpus import cases, sha256, verify
+from evaluation.asr.mixed_metrics import (
+    mixed_scores,
+    mixed_tokens,
+    paired_mer,
+    paired_technical_recall,
+    summarize_mixed,
+)
 from evaluation.asr.qwen3_benchmark import compare, keyword_scores, summary
 
 
@@ -99,3 +106,21 @@ def test_technical_suite_pairs_targets_by_prompt():
     assert change["lost_sample_ids"] == []
     assert change["prompt_count"] == 1
     assert change["recall_delta_ci95"] == [1.0, 1.0]
+
+
+def test_mixed_metrics_count_repeated_terms_and_negative_false_positives():
+    rows = [
+        dict(id="a", category="mixed", keyword="encoder", text="比較 encoder 和 decoder", hypothesis="比较 decoder"),
+        dict(id="b", category="mixed", keyword="encoder", text="用 encoder 再用 encoder", hypothesis="用 encoder 再用"),
+        dict(id="c", category="zh", text="看输出", hypothesis="看 encoder"),
+    ]
+    scores = mixed_scores(rows)
+    summary = summarize_mixed(scores)
+    assert mixed_tokens("輸出 ＣＵＤＡ 12.8") == ["输", "出", "cuda", "12.8"]
+    assert summary["technical_correct"] == 2
+    assert summary["technical_reference"] == 4
+    assert summary["technical_false_positives"] == 1
+    assert summary["negative_false_positive_rate"] == 1
+    perfect = mixed_scores([dict(row, hypothesis=row["text"]) for row in rows])
+    assert paired_mer(scores, perfect)["delta"] == -summary["mer"]
+    assert paired_technical_recall(scores, perfect) == {"delta": 0.5, "groups": 2, "ci95": [0.5, 0.5]}

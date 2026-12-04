@@ -265,6 +265,37 @@ def test_native_capture_uses_resampler_and_logs_open_rate(monkeypatch: pytest.Mo
     daemon.close()
 
 
+def test_output_health_counts_device_callbacks_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    callback: Any = None
+
+    def open_stream(**kwargs: Any) -> SimpleNamespace:
+        nonlocal callback
+        callback = kwargs["callback"]
+        return SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None)
+
+    monkeypatch.setattr(sd, "OutputStream", open_stream)
+    monkeypatch.setattr(sd, "query_devices", lambda *_: {"default_samplerate": 24000, "max_output_channels": 2})
+    daemon = LocalAudioDaemon()
+    daemon.enqueue_tts_pcm24k(
+        np.full(480, 8192, dtype=np.int16),
+        turn_id="turn", generation_id="output", generation_tag=1, char_start=0, char_end=2,
+    )
+    out = np.empty((480, 2), dtype=np.float32)
+    callback(out, 480, None, SimpleNamespace(output_underflow=True))
+    np.testing.assert_array_equal(out, 0.25)
+    callback(out, 480, None, SimpleNamespace(output_underflow=False))
+    observed = daemon.output_health
+    run_id = observed.pop("run_id")
+    assert observed == {"headless": False, "callbacks": 2, "active_callbacks": 1, "underflows": 1}
+    daemon.close()
+
+    daemon = LocalAudioDaemon(headless=True)
+    daemon.drain_software_output(480)
+    observed = daemon.output_health
+    assert observed.pop("run_id") != run_id
+    assert observed == {"headless": True, "callbacks": 0, "active_callbacks": 0, "underflows": 0}
+
+
 def test_local_playback_profile_and_config_control_energy_gate() -> None:
     runtime = InferenceRuntimeManager()
     runtime.config.setdefault("audio", {})["aec_enabled"] = False

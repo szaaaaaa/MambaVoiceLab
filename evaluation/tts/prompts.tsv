@@ -1,0 +1,13 @@
+id	category	text
+zh-short	zh	我来看看报错，稍后给你结果。
+zh-followup	zh	可以先重现这个问题，再核对日志中的时间与错误信息。
+zh-numbers	zh	请把采样率设为一万六千赫兹，音量调到百分之三十五。
+zh-pause	zh	先确认输入，等结果返回后，再检查下一段输出。
+tech-encoder	mixed	encoder 的输出会传给 decoder，两个模块的维度需要一致。
+tech-transformer	mixed	Transformer 用 attention 汇总上下文，再通过前馈网络变换表示。
+tech-database	mixed	database 的连接池已经满了，可以先确认连接是否正确释放。
+tech-acronyms	mixed	ASR 负责识别，VAD 负责检测人声，TTS 负责合成回答。
+tech-version	mixed	这台 RTX 5070 使用 CUDA 12.8，推理配置是 BF16。
+tech-network	mixed	WebSocket 收到 JSON 事件之后，会继续发送 PCM 音频。
+tech-explain	mixed	Transformer 的 encoder 会输出一个三维张量。假设 batch size 是四，sequence length 是一百二十八，hidden size 是七百六十八。改变输入长度时，中间这一维会随之变化。
+tech-correction	mixed	这里要比较的是 encoder 和 decoder 的耗时。先用同一份输入跑一遍，再看哪个阶段的延迟更高。

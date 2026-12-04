@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 from scipy.signal import firwin, upfirdn
@@ -40,7 +41,16 @@ class _PlaybackSegment:
     generation_tag: int
     char_start: int
     char_end: int
+    sentence_index: int | None = None
     consumed_samples: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SoftwarePlaybackSpan:
+    start: int
+    stop: int
+    generation_id: str
+    sentence_index: int | None
 
 
 def list_audio_devices() -> dict[str, Any]:
@@ -143,6 +153,10 @@ class LocalAudioDaemon:
         self._in_stream: Any = None
         self._out_stream: Any = None
         self._out_sample_rate: int = output_sample_rate
+        self._output_run_id = uuid4().hex
+        self._output_callbacks = 0
+        self._active_output_callbacks = 0
+        self._output_underflows = 0
         self._on_frame: Callable[[np.ndarray, float, float], None] | None = None
         self._capture_active = False
 
@@ -158,6 +172,17 @@ class LocalAudioDaemon:
     def last_levels(self) -> tuple[float, float]:
         with self._lock:
             return self._last_mic_rms_db, self._last_spk_rms_db
+
+    @property
+    def output_health(self) -> dict[str, int | bool | str]:
+        with self._lock:
+            return {
+                "run_id": self._output_run_id,
+                "headless": self.headless,
+                "callbacks": self._output_callbacks,
+                "active_callbacks": self._active_output_callbacks,
+                "underflows": self._output_underflows,
+            }
 
     def start_capture(
         self,
@@ -281,8 +306,8 @@ class LocalAudioDaemon:
             for sr, ch in candidates:
                 try:
                     def _make_out_cb(channels: int) -> Callable[..., None]:
-                        def _out_cb(outdata: np.ndarray, frames: int, _time_info: Any, _status: Any) -> None:
-                            buf = self._pull_output_samples(frames)
+                        def _out_cb(outdata: np.ndarray, frames: int, _time_info: Any, status: Any) -> None:
+                            buf = self._pull_output_samples(frames, output_underflow=bool(status.output_underflow))
                             outdata[:, 0] = buf
                             if channels > 1:
                                 outdata[:, 1] = buf
@@ -321,6 +346,7 @@ class LocalAudioDaemon:
         char_end: int,
         sample_rate: int | None = None,
         output_device: int | str | None = None,
+        sentence_index: int | None = None,
     ) -> HardwarePlaybackCursor:
         if not self.ensure_output_stream(output_device=output_device):
             raise RuntimeError("无法打开扬声器，请检查系统默认音频输出设备。")
@@ -348,6 +374,7 @@ class LocalAudioDaemon:
                     generation_tag=generation_tag,
                     char_start=char_start,
                     char_end=max(char_start, char_end),
+                    sentence_index=sentence_index,
                 )
             )
             if self._mode == "idle":
@@ -398,9 +425,9 @@ class LocalAudioDaemon:
         with self._lock:
             return self._cursor_locked()
 
-    def drain_software_output(self, num_samples: int) -> np.ndarray:
+    def drain_software_output(self, num_samples: int, *, spans: list[SoftwarePlaybackSpan] | None = None) -> np.ndarray:
         """Advances playback queue deterministically in headless tests without hardware."""
-        return self._pull_output_samples(num_samples)
+        return self._pull_output_samples(num_samples, spans)
 
     def close(self) -> None:
         self.stop_capture()
@@ -429,10 +456,21 @@ class LocalAudioDaemon:
             return mic_f32 * 0.08
         return mic_f32
 
-    def _pull_output_samples(self, frames: int) -> np.ndarray:
+    def _pull_output_samples(
+        self,
+        frames: int,
+        spans: list[SoftwarePlaybackSpan] | None = None,
+        *,
+        output_underflow: bool | None = None,
+    ) -> np.ndarray:
         out = np.zeros(frames, dtype=np.float32)
         with self._lock:
-            if self._mode not in ("playing", "ducked") or not self._queue:
+            playing = self._mode in ("playing", "ducked") and bool(self._queue)
+            if output_underflow is not None:
+                self._output_callbacks += 1
+                self._active_output_callbacks += int(playing)
+                self._output_underflows += int(output_underflow)
+            if not playing:
                 self._last_spk_rms = 0.0
                 self._last_spk_rms_db = -90.0
                 if not self._queue and self._mode != "paused":
@@ -446,6 +484,8 @@ class LocalAudioDaemon:
                 take = min(frames - written, remaining)
                 chunk = seg.pcm_f32[seg.consumed_samples : seg.consumed_samples + take]
                 out[written : written + take] = chunk * self._gain
+                if spans is not None:
+                    spans.append(SoftwarePlaybackSpan(written, written + take, seg.generation_id, seg.sentence_index))
                 seg.consumed_samples += take
                 written += take
                 self._played_samples += take

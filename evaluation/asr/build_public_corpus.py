@@ -15,6 +15,7 @@ import soundfile as sf
 from filelock import FileLock
 from scipy.signal import resample_poly
 
+from evaluation.asr.build_ascend_corpus import verify_ascend
 from evaluation.asr.build_qwen3_corpus import DEFAULT_CORPUS, read_rows, sha256, verify, verify_wav
 
 COMBINED_CORPUS = Path("outputs/qwen3-asr-public-v2")
@@ -46,6 +47,9 @@ QUOTAS = {name: 10 * dataset.per_window for name, dataset in DATASETS.items()}
 
 
 def verify_benchmark_corpus(directory, rows):
+    if rows and rows[0].get("source") == "ascend":
+        verify_ascend(directory, rows)
+        return
     if rows and rows[0]["id"].startswith("tech-"):
         verify(directory, rows, technical=True)
         return

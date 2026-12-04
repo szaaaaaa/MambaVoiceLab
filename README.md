@@ -67,10 +67,13 @@ npm run desktop
 
 ## 回归评测
 
-组件改动前后使用同一份输入、模型配置和设备，保存逐样本结果及指标差值。各模块的评测入口和指标见[项目协作规范](AGENTS.md)。
+按受影响模块选择评测。改动前后使用同一份输入和设备，固定本次对照范围之外的模型与参数，保存逐样本结果、差值和配对区间。语料构建、复跑命令及正式验收见 [Benchmark v2.1](docs/live/VoiceAgent_Benchmark_v2.md#13-实施顺序与验收)。
 
 | 入口 | 主要用途 |
 |---|---|
+| `python -m evaluation.runner --mode component --suite asr --baseline whisper_base --candidate qwen3_asr --corpus outputs/ascend-zh-mixed-v1 --out outputs/benchmark-asr-ab` | 比较中英混说 MER、术语召回、误报和解码耗时。先按方案准备 ASCEND 验证集。 |
+| `python -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out outputs/benchmark-tts-ab` | 对同一批中文技术回复比较首包、RTF 和回转识别结果。正式盲听使用独立留出文本。 |
+| `python -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out outputs/benchmark-system-ab` | 在固定软件回放中比较 Pi 判停、打断、附和和首音。 |
 | `python -m evaluation.asr.replay_realtime --corpus outputs/asr-realtime-corpus --out outputs/asr-replay.json` | 回放 7 条合成语音，检查空闲后起音、中英混说、弱音及句中停顿。首次生成素材需要本地 MeloTTS，推理需要本地 Whisper 与 Silero VAD。 |
 | `npm test -- tests/ts/pi-voice.test.ts` | 验证 Pi 控制器的打断、附和和耳机与扬声器模式。 |
 | `python -m evaluation.end_to_end.run_real_4model_benchmark` | 检查本地四模型同卡运行、语音回环和显存。 |
@@ -117,6 +120,7 @@ VoiceAgent/
 | **[模块功能与接口设计](docs/live/MODULES.md)** | `packages/pi-voice` 扩展契约、共享 TS 核心包、桌面实验工作台四大面板与 Python 训练推理接口 |
 | **[实时通信与实验协议](docs/live/PROTOCOL.md)** | `Controller + Observer` 双角色 WebSocket 协议、三级 ID 隔离、REST 模型热插拔与 A/B 盲测接口 |
 | **[开发与微调实验指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)** | 本地命令速查、Pi 插件软链热挂载、Google Drive / HF `streaming=True` 数据规范与 AutoDL 微调清单 |
+| **[VoiceAgent Benchmark v2.1](docs/live/VoiceAgent_Benchmark_v2.md)** | 中英混说语料、组件 A/B、系统回放和独立验收 |
 | **[文档中心总索引](docs/README.md)** | 按研发任务划分的阅读路径与四大架构红线速查 |
 
 ### 实验报告与历史归档

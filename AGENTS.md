@@ -14,16 +14,19 @@
 
 ### 模块与仓库评测入口映射
 
+ASR 离线 A/B 和 Pi 软件实时回放可通过 `python -m evaluation.runner` 执行。运行命令和数据标注见 [Benchmark v2.1](docs/live/VoiceAgent_Benchmark_v2.md)。能量代理尾点与软件播放的延迟用于工程回归，发布验收使用经过人工复核的尾点和所需的设备测量。
+
 | 模块 | 对应评测入口 | 核心对比指标 |
 | :--- | :--- | :--- |
+| **音频预处理 / VAD** | `evaluation/end_to_end/run_pi_replay.py` 的可控专项集、`evaluation/interruption/echo_benchmark.py` | 漏检、误触发、输入起止点偏差、数字回声 ERLE 和双讲误差 |
 | **ASR** | `evaluation/asr/metrics.py` | WER / CER、技术词召回率、ASR RTF |
 | **TTS** | `evaluation/tts/metrics.py` | 首包延迟 TTFA、TTS RTF、回环 CER、音色相似度 / MOS |
 | **Turn-taking** | `evaluation/turn_taking/metrics.py` | EOT F1 / Recall、判停延迟 |
 | **Pause Handling** | `evaluation/turn_taking/metrics.py` | 句中停顿误截断率（False Cutoff Rate） |
 | **Barge-in**（响应 + 抗误触） | `evaluation/interruption/metrics.py` | 打断召回率、停止延迟 P95、误打断率 / 回声抑制 ERLE |
 | **Backchannel** | `evaluation/interruption/metrics.py` | 附和误取消率（Backchannel False-Cancel Rate） |
-| **Speculative Generation** | `evaluation/end_to_end/benchmark.py` | 推测命中率、端到端节省延迟、无效撤销率 |
-| **端到端** | `evaluation/end_to_end/run_real_4model_benchmark.py` | 尾音到首帧可听延迟（E2E P50 / P95） |
+| **Speculative Generation** | `evaluation/end_to_end/speculative_replay.ts` | 控制器命中与错误采纳，系统收益待真实链路接入后测量 |
+| **端到端** | `evaluation/end_to_end/run_pi_replay.py`、真机 `capture_loopback.py` 和 `score_loopback.py` | 尾音到软件首音及真实设备可听延迟，分别报告 P50 / P95 |
 | **资源** | `evaluation/end_to_end/run_gpu_benchmark.py` | 峰值显存 VRAM（MB）、总 RTF、单步推理耗时 |
 
 ---

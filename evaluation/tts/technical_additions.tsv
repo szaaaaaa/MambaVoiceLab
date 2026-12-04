@@ -1,0 +1,29 @@
+id	category	text
+tech-output-cache	mixed	先把 encoder 的输出保存在 cache 里，再给 decoder 复用。
+tech-transformer-depth	mixed	这个 Transformer 有十二层，每层都有 attention 和 feed-forward 两个子层。
+tech-align-lengths	mixed	batch size 是八，sequence length 是一百二十八，padding 只补齐较短的句子。
+tech-database-timeout	mixed	如果 database 的查询超时，请先查 connection pool 的等待时间。
+tech-unsigned-int	mixed	这是 unsigned int，最小值为零，溢出时要额外检查。
+tech-mixed-precision	mixed	训练用 BF16，导出时改用 FP16，记得核对两边的数值范围。
+tech-resample-rates	mixed	输入麦克风是四十八 kHz，识别前统一重采样到十六 kHz。
+tech-gpu-version	mixed	这台机器用的是 RTX 五零七零，CUDA 版本是十二点八。
+tech-latency-ratio	mixed	首包从零点八秒缩短到零点六秒，RTF 也从零点四降到了零点三。
+tech-percentiles	mixed	P50 反映典型用例，P95 反映较慢的那一批，报告要给出各自的样本量。
+tech-file-path	mixed	打开 inference/server.py，定位到 ingest mic PCM 的入口。
+tech-config-path	mixed	轮次参数在 configs/default.yaml 里，先核对 normal silence timeout 的值。
+tech-function-symbol	mixed	在 forward 方法前加一个断言，确认 hidden size 和模型配置一致。
+tech-listen-port	mixed	WebSocket 服务监听本地八七六五端口，HTTP 健康检查用同一个端口。
+tech-http-json	mixed	HTTP 返回二零二表示任务已接收，下一步用 JSON 里的任务编号查状态。
+tech-command-vocabulary	mixed	ASR、TTS 和 VAD 各自有独立入口，先确认这次回归影响哪个模块。
+tech-onnx-export	mixed	ONNX 导出完成后，用同一份输入对照 PyTorch 的输出，再检查误差分布。
+tech-tokenizer-case	mixed	tokenizer 会处理标点和大小写，配置文件里的标识符仍要按原样保留。
+tech-retry-queue	mixed	WebSocket 断开时先停止消费队列，重连后按 sequence number 补齐缺失消息。
+tech-binary-units	mixed	显存增加了二百五十六 MiB，和报告中的 MB 读数要用同一单位比较。
+tech-long-shape	mixed	先来看输入形状。这个 encoder 接收三维张量，依次是 batch、sequence 和 hidden size。改变 sequence length 会影响每个批次的计算量，但同一个检查点的 hidden size 保持固定。导出之前，用两组不同长度的输入各跑一次，再比较 decoder 收到的维度。
+tech-long-server	mixed	排查 WebSocket 断开时，先从日志找出关闭时间，再核对客户端和服务端的 session ID。若客户端一直在发送 PCM，而服务端的接收时间停在同一帧，就检查队列和音频线程。若双方都收到了关闭事件，再看重连逻辑有没有恢复到正确的会话。
+tech-long-pooling	mixed	database 连接池有两个容易混淆的时间，连接在池里等多久，以及拿到连接后执行查询多久。先分别记录这两个时间。如果队列等待增加而 SQL 本身的耗时持平，查容量或未释放的连接；如果查询也变慢，再查看执行计划和锁等待。
+tech-long-metrics	mixed	这次只修改 VAD 的门限，其他模型和数据都沿用同一版本。先算误触发和漏检，再检查后续 ASR 的准确率。若 P50 变快但 P95 升高，逐条查看最慢的样本，确认这次改动没有让某一类输入更难触发。
+tech-zh-clean-control	zh	先核对录音的采样率，再看识别结果里有没有漏词。
+tech-zh-adapter-control	zh	如果说话中间停了一会儿，等后半句话结束再提交。
+tech-zh-number-control	zh	第二次读数是十二点八，第三次读数是百分之十七。
+tech-zh-explain-control	zh	先说明问题的原因，然后给出可以在当前环境复现的步骤。

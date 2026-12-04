@@ -121,6 +121,8 @@ export interface EventPayloadMap {
     p_non_floor_feedback: number;
     assistant_speaking: boolean;
     adapter_version: string;
+    feature_source?: "asr_encoder" | "acoustic_logmel";
+    feature_dim?: number;
     recommended_event?: string;
     step_ms?: number;
   };

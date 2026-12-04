@@ -59,6 +59,8 @@ include = ["inference*", "training*", "evaluation*"]
 
 [tool.setuptools.package-data]
 "evaluation.asr" = ["qwen3_prompts.tsv", "technical_prompts.tsv"]
+"evaluation.tts" = ["prompts.tsv", "technical_additions.tsv", "technical_holdout.tsv"]
+"evaluation.end_to_end" = ["conversation_prompts.tsv", "speculative_cases.tsv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "evaluation"]

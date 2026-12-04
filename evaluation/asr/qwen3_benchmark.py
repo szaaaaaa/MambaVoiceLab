@@ -18,11 +18,26 @@ import soundfile as sf
 import torch
 
 from evaluation.asr.build_public_corpus import verify_benchmark_corpus
-from evaluation.asr.build_qwen3_corpus import DEFAULT_CORPUS, read_rows, sha256
+from evaluation.asr.build_qwen3_corpus import DEFAULT_CORPUS, cases, read_rows, sha256
 from evaluation.asr.compare_asr_models import timed_transcript
 from evaluation.asr.metrics import evaluate_asr_predictions
+from evaluation.asr.mixed_metrics import (
+    LATIN_WORD,
+    mixed_scores,
+    mixed_tokens,
+    paired_mer,
+    paired_technical_recall,
+    summarize_mixed,
+)
 from inference.asr.nemotron_streaming import VALID_ASR_ENGINES, NemotronStreamingASR
 from inference.model_hub import REPO_ROOT, resolve_local_hf_snapshot
+
+
+def project_mixed_scores(rows):
+    vocabulary = {
+        word for prompt in cases(technical=True) for word in mixed_tokens(prompt["text"]) if LATIN_WORD.fullmatch(word)
+    }
+    return mixed_scores(rows, vocabulary)
 
 
 def normalize(text, english):
@@ -90,7 +105,11 @@ def compare(before, after):
         if before[key] != after[key]:
             raise ValueError(f"Incompatible reports: {key}")
     previous = {r["id"]: r for r in before["rows"]}
-    if previous.keys() != {r["id"] for r in after["rows"]}:
+    if (
+        len(previous) != len(before["rows"])
+        or len(previous) != len(after["rows"])
+        or previous.keys() != {r["id"] for r in after["rows"]}
+    ):
         raise ValueError("Reports cover different samples")
     delta = {
         k: v - before["summary"][k]
@@ -119,6 +138,15 @@ def compare(before, after):
         "delta": delta,
         "changes": changes,
     }
+    if "mixed" in after or all("category" in row for row in [*before["rows"], *after["rows"]]):
+        old_scores = project_mixed_scores([previous[row["id"]] for row in after["rows"]])
+        new_scores = after["mixed"]["rows"] if "mixed" in after else project_mixed_scores(after["rows"])
+        result["mixed"] = {
+            "baseline": summarize_mixed(old_scores),
+            "candidate": summarize_mixed(new_scores),
+            "paired_mer": paired_mer(old_scores, new_scores),
+            "paired_technical_recall": paired_technical_recall(old_scores, new_scores),
+        }
     targets = [row for row in after["rows"] if "keyword" in row]
     if targets:
         # Pair each recording, then resample prompts so three renderings count as one cluster.
@@ -177,6 +205,7 @@ def run(directory, engine):
             row.update(hypothesis="", decode_ms=None, error=str(exc))
         if i % 50 == 0:
             print(f"{engine} {i}/{len(rows)}", flush=True)
+    scores = project_mixed_scores(rows)
     report = {
         "protocol": "qwen3-offline-v1",
         "corpus_sha256": sha256(manifest),
@@ -199,11 +228,15 @@ def run(directory, engine):
         "torch_peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20 if torch.cuda.is_available() else None,
         "summary": summary(rows),
         "keywords": keyword_scores(rows),
+        "mixed": {"summary": summarize_mixed(scores), "rows": scores},
         "categories": {
             cat: summary([r for r in rows if r["category"] == cat]) for cat in sorted({r["category"] for r in rows})
         },
         "sources": {
-            source: summary([r for r in rows if r.get("source", "qwen3_tts") == source])
+            source: {
+                **summary([r for r in rows if r.get("source", "qwen3_tts") == source]),
+                "mixed": summarize_mixed([item for item in scores if item["source"] == source]),
+            }
             for source in sorted({r.get("source", "qwen3_tts") for r in rows})
         },
         "rows": rows,

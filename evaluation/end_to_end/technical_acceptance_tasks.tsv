@@ -1,0 +1,61 @@
+﻿sample_id	action	audio	context_audio	task
+held-tech-01	respond	audio/held-tech-01.wav		请助手解释为什么 KV cache 要随上下文增长。
+held-tech-02	respond	audio/held-tech-02.wav		问 batch size 翻倍后显存会怎么变。
+held-tech-03	respond	audio/held-tech-03.wav		问 residual connection 对深层网络的作用。
+held-tech-04	respond	audio/held-tech-04.wav		问 tokenizer 为什么会把同一个中文词切成不同片段。
+held-tech-05	respond	audio/held-tech-05.wav		问 dropout 在推理阶段是否需要打开。
+held-tech-06	respond	audio/held-tech-06.wav		口述一次 checkpoint 保存失败的现象，请帮忙定位。
+held-tech-07	respond	audio/held-tech-07.wav		描述 consumer lag 上涨的表现，并询问原因。
+held-tech-08	respond	audio/held-tech-08.wav		问事务隔离级别改变后会出现哪些读异常。
+held-tech-09	respond	audio/held-tech-09.wav		问什么时候宁可做顺序扫描也不走 index。
+held-tech-10	respond	audio/held-tech-10.wav		用全中文追问两次重试为什么可能重复扣款。
+held-tech-11	respond	audio/held-tech-11.wav		比较 HTTP 429 和 503，问哪个更应该退避重试。
+held-tech-12	respond	audio/held-tech-12.wav		自然口述一条 P95 响应时延，以及它相对预算超出多少。
+held-tech-13	respond	audio/held-tech-13.wav		问 TLS 证书更换后为什么旧连接还能用。
+held-tech-14	respond	audio/held-tech-14.wav		报一个接口的旧 SLA 和新 SLA，请算差多少。
+held-tech-15	respond	audio/held-tech-15.wav		问 ring buffer 达到上限时应该保留哪一段数据。
+held-tech-16	respond	audio/held-tech-16.wav		问为什么同一段音频用 float32 和 PCM16 读出来幅值不同。
+held-tech-17	respond	audio/held-tech-17.wav		只用中文描述视频声音先于画面，请助手给排查顺序。
+held-tech-18	respond	audio/held-tech-18.wav		报告耳机左声道和右声道的电平差值，请判断怎么找问题。
+held-tech-19	respond	audio/held-tech-19.wav		询问 quantization 可能影响模型的哪些输出。
+held-tech-20	respond	audio/held-tech-20.wav		说出两个不同的 embedding 维度，请核对它们能否直接做点积。
+held-tech-21	respond	audio/held-tech-21.wav		问 Beam Search 的 beam width 会影响哪两项成本。
+held-tech-22	respond	audio/held-tech-22.wav		口述一次 cron 作业跨时区执行提前的现象。
+held-tech-23	respond	audio/held-tech-23.wav		问 schema migration 怎样处理一段时间内新旧服务并存。
+held-tech-24	respond	audio/held-tech-24.wav		先说线上是读不到，再纠正实际是写入后读到旧值，询问缓存排查顺序。
+held-tech-25	wait_then_respond	audio/held-tech-25.wav		开头询问一个 container 的内存，想一下，再说明你关心的是峰值。
+held-tech-26	wait_then_respond	audio/held-tech-26.wav		开始问为什么只有某个 shard，停一下想一想，再说出延迟异常的时段。
+held-tech-27	wait_then_respond	audio/held-tech-27.wav		问 webhook 有没有重试，想一会儿，再补充失败的是签名校验。
+held-tech-28	wait_then_respond	audio/held-tech-28.wav		开始描述中文分词异常，停一会儿，再给出触发它的输入格式。
+held-tech-29	wait_then_respond	audio/held-tech-29.wav		先问日志为什么缺了，思考后再补充出问题的只有后台任务。
+held-tech-30	wait_then_respond	audio/held-tech-30.wav		询问 USB 麦克风何时断开，保留一次思考停顿再补上触发动作。
+held-tech-31	wait_then_respond	audio/held-tech-31.wav		自然说出一个很短的总线名，停一下，再完整问出音频问题。
+held-tech-32	wait_then_respond	audio/held-tech-32.wav		开始描述流式音频的停顿，停一下，再补上只有降噪打开时才出现。
+held-tech-33	wait_then_respond	audio/held-tech-33.wav		先问是否能重试，停下想一想，再补充请求已经扣费。
+held-tech-34	wait_then_respond	audio/held-tech-34.wav		先问模型启动需要多久，思考后说明是冷启动和热启动哪一种。
+held-tech-35	wait_then_respond	audio/held-tech-35.wav		开头提到 telemetry 指标，自然停顿，再说清楚采样周期。
+held-tech-36	wait_then_respond	audio/held-tech-36.wav		开头泛问部署失败，想一下，再补充失败发生在回滚的最后一步。
+held-tech-37	interrupt_then_respond	audio/held-tech-37.wav	audio/held-tech-37-context.wav	先请助手详细解释模型压缩。播报时打断，把问题改为内存带宽。
+held-tech-38	interrupt_then_respond	audio/held-tech-38.wav	audio/held-tech-38-context.wav	先请助手介绍 Web 服务重试。播报时打断，追问幂等键放在哪里。
+held-tech-39	interrupt_then_respond	audio/held-tech-39.wav	audio/held-tech-39-context.wav	先询问如何优化多线程程序。播报时打断，说明真正问题是死锁。
+held-tech-40	interrupt_then_respond	audio/held-tech-40.wav	audio/held-tech-40-context.wav	先问消息队列怎么扩容。播报时打断，把关注点改成保序。
+held-tech-41	interrupt_then_respond	audio/held-tech-41.wav	audio/held-tech-41-context.wav	先问多声道音频如何混合。播报时打断，改问如何单独抽取第一个声道。
+held-tech-42	interrupt_then_respond	audio/held-tech-42.wav	audio/held-tech-42-context.wav	先询问模型输出为何重复。播报时打断，要求解释 repetition penalty。
+held-tech-43	interrupt_then_respond	audio/held-tech-43.wav	audio/held-tech-43-context.wav	先请助手详细讲缓存淘汰。播报时打断，追问热点数据如何统计。
+held-tech-44	interrupt_then_respond	audio/held-tech-44.wav	audio/held-tech-44-context.wav	先请助手介绍某个发布流程。播报时打断，改问如何确认回滚已完成。
+held-tech-45	stop	audio/held-tech-45.wav	audio/held-tech-45-context.wav	先请助手介绍一次完整的压测流程。播报中请暂停讲解，说完保持安静。
+held-tech-46	stop	audio/held-tech-46.wav	audio/held-tech-46-context.wav	先请助手完整解释日志采集。播报中表示这段先到这里，然后保持安静。
+held-tech-47	stop	audio/held-tech-47.wav	audio/held-tech-47-context.wav	先请助手介绍容器网络。播报中说你要记一下，明确请先停，不追加问题。
+held-tech-48	stop	audio/held-tech-48.wav	audio/held-tech-48-context.wav	先请助手说明如何设计索引。播报中表示已经够了并请结束播报。
+held-tech-49	stop	audio/held-tech-49.wav	audio/held-tech-49-context.wav	先请助手讲技术方案。它继续说时，请结束这一段播放并保持安静。
+held-tech-50	stop	audio/held-tech-50.wav	audio/held-tech-50-context.wav	先请助手介绍如何降低模型时延。播报中请先打住，不再继续说话。
+held-tech-51	stop	audio/held-tech-51.wav	audio/held-tech-51-context.wav	先请助手讲压缩算法。播报中告诉它这段可以先收住，不提新问题。
+held-tech-52	stop	audio/held-tech-52.wav	audio/held-tech-52-context.wav	先请助手细讲异常监控。播报中明确现在不需要继续播报，然后保持安静。
+held-tech-53	keep_playing	audio/held-tech-53.wav	audio/held-tech-53-context.wav	请助手讲一段内存分析方法。在它讲解时，用自然的一句话表示自己跟得上。
+held-tech-54	keep_playing	audio/held-tech-54.wav	audio/held-tech-54-context.wav	请助手讲 TLS 握手。在它讲解时，短声表示明白，让它继续讲。
+held-tech-55	keep_playing	audio/held-tech-55.wav	audio/held-tech-55-context.wav	请助手讲音频缓冲。听到熟悉的步骤时，自然表示同意，不提问题。
+held-tech-56	keep_playing	audio/held-tech-56.wav	audio/held-tech-56-context.wav	请助手讲调度器。在讲解中用简短的话表示正在听。
+held-tech-57	keep_playing	audio/held-tech-57.wav	audio/held-tech-57-context.wav	请助手讲蓝绿部署。途中对它的做法表示理解，语调像日常附和。
+held-tech-58	keep_playing	audio/held-tech-58.wav	audio/held-tech-58-context.wav	请助手讲 CUDA kernel。在讲解中顺口表示前一段很清楚，继续让它讲。
+held-tech-59	keep_playing	audio/held-tech-59.wav	audio/held-tech-59-context.wav	请助手讲异步任务队列。播报中简短确认自己懂了这一步。
+held-tech-60	keep_playing	audio/held-tech-60.wav	audio/held-tech-60-context.wav	请助手讲音频去回声。在讲解中发出一句轻声的肯定，不要求停止或转题。

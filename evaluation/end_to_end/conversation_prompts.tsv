@@ -1,0 +1,57 @@
+id	category	session_id	turn_index	action	text
+recovery-01-1	mixed	recovery-01	1	respond	讲讲 encoder 是怎么处理输入的。
+recovery-01-2	mixed	recovery-01	2	interrupt_then_respond	不对，我问的是 decoder，请讲输出。
+recovery-01-3	zh	recovery-01	3	keep_playing	嗯，你继续。
+recovery-01-4	mixed	recovery-01	4	respond	最后说一下 decoder 输出的形状。
+recovery-02-1	mixed	recovery-02	1	respond	介绍一下 Transformer 的结构。
+recovery-02-2	mixed	recovery-02	2	interrupt_then_respond	先等等，我想听 attention 的部分。
+recovery-02-3	mixed	recovery-02	3	interrupt_then_respond	换个话题，讲讲 CNN 的卷积。
+recovery-02-4	zh	recovery-02	4	stop	停下。
+recovery-02-5	mixed	recovery-02	5	respond	继续讲刚才的 CNN，举一个简单例子。
+recovery-03-1	mixed	recovery-03	1	respond	database 的连接池是干什么的？
+recovery-03-2	mixed	recovery-03	2	interrupt_then_respond	我说的是 Redis，不是这个 database。
+recovery-03-3	zh	recovery-03	3	stop	先停一下。
+recovery-03-4	mixed	recovery-03	4	respond	现在继续讲 Redis 的连接池。
+recovery-04-1	mixed	recovery-04	1	respond	CUDA 显存不够通常怎么看？
+recovery-04-2	mixed	recovery-04	2	interrupt_then_respond	不用讲 CUDA，我想看 CPU 内存。
+recovery-04-3	mixed	recovery-04	3	respond	给我总结一下 CPU 内存的排查步骤。
+recovery-05-1	mixed	recovery-05	1	respond	WebSocket 连接断开时怎么排查？
+recovery-05-2	zh	recovery-05	2	keep_playing	对，继续说。
+recovery-05-3	mixed	recovery-05	3	interrupt_then_respond	等等，日志里报的是 JSON 格式错误。
+recovery-05-4	zh	recovery-05	4	stop	不要说了。
+recovery-05-5	mixed	recovery-05	5	respond	好，可以继续讲 JSON 错误了。
+recovery-06-1	mixed	recovery-06	1	respond	Transformer 推理为什么要用 KV cache？
+recovery-06-2	zh	recovery-06	2	keep_playing	嗯哼，我在听。
+recovery-06-3	mixed	recovery-06	3	interrupt_then_respond	稍等，先说 prefill，decode 放到后面讲。
+recovery-06-4	mixed	recovery-06	4	respond	现在说 decode，重点讲每一步读什么。
+recovery-06-5	zh	recovery-06	5	respond	能用一句话总结这两个阶段吗？
+recovery-07-1	mixed	recovery-07	1	respond	怎么排查 database 的慢查询？
+recovery-07-2	mixed	recovery-07	2	interrupt_then_respond	更正一下，先讲 index 命中的情况。
+recovery-07-3	zh	recovery-07	3	stop	这里先别讲了。
+recovery-07-4	mixed	recovery-07	4	respond	继续，怎么看 explain 里的扫描方式？
+recovery-07-5	zh	recovery-07	5	respond	给我一个能马上验证的做法。
+recovery-08-1	mixed	recovery-08	1	respond	帮我解释 WebSocket 握手和心跳的区别。
+recovery-08-2	mixed	recovery-08	2	interrupt_then_respond	我补充一下，是 proxy 后面的长连接掉线。
+recovery-08-3	zh	recovery-08	3	keep_playing	对对，就是这样，你说。
+recovery-08-4	mixed	recovery-08	4	interrupt_then_respond	打断一下，配置里其实是三十秒的 timeout。
+recovery-08-5	mixed	recovery-08	5	respond	那该把 timeout 和心跳各设成多少？
+recovery-09-1	mixed	recovery-09	1	respond	说一下 FP16 和 BF16 的数值范围。
+recovery-09-2	mixed	recovery-09	2	interrupt_then_respond	等等，先只讲 BF16 的指数位。
+recovery-09-3	zh	recovery-09	3	stop	够了，先暂停。
+recovery-09-4	mixed	recovery-09	4	respond	现在接着说 FP16 在训练里为什么容易溢出。
+recovery-09-5	zh	recovery-09	5	respond	用两个具体数值对比一下。
+recovery-10-1	mixed	recovery-10	1	respond	音频从四十八 kHz 降到十六 kHz，有哪些注意点？
+recovery-10-2	zh	recovery-10	2	keep_playing	嗯，明白，你接着讲。
+recovery-10-3	mixed	recovery-10	3	interrupt_then_respond	先等等，输入是双声道 PCM，先说怎么挑声道。
+recovery-10-4	mixed	recovery-10	4	respond	选好声道后，再解释 anti-aliasing 要放在哪一步。
+recovery-10-5	zh	recovery-10	5	respond	最后说下如何确认没有损失语音开头。
+recovery-11-1	mixed	recovery-11	1	respond	求助，API 服务返回了 502，通常从哪儿查？
+recovery-11-2	mixed	recovery-11	2	interrupt_then_respond	我看错了，是 504，先讲 gateway timeout。
+recovery-11-3	zh	recovery-11	3	stop	先停，我查一下日志。
+recovery-11-4	mixed	recovery-11	4	respond	查到了，request id 相同，下一步看哪个字段？
+recovery-11-5	zh	recovery-11	5	respond	按照请求的时间顺序再说一遍。
+recovery-12-1	mixed	recovery-12	1	respond	想了解 encoder 的 attention mask 怎么传进去。
+recovery-12-2	mixed	recovery-12	2	interrupt_then_respond	等一下，我问的是 decoder 的 causal mask。
+recovery-12-3	zh	recovery-12	3	keep_playing	好，继续讲，我听着。
+recovery-12-4	mixed	recovery-12	4	interrupt_then_respond	先讲 batch size 是一时的 shape，别急着讲多条。
+recovery-12-5	mixed	recovery-12	5	respond	现在说 batch size 大于一时多了哪个维度。
