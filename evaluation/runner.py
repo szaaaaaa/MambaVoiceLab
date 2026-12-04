@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 
 from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
-from evaluation.end_to_end import TIMING_METRICS
-from evaluation.end_to_end.interaction_metrics import interaction_metrics
+from evaluation.end_to_end import ACCEPTANCE_CLUSTER_BY, CLUSTER_BY, REPLAY_PROTOCOL, TIMING_METRICS
+from evaluation.end_to_end.interaction_metrics import RESPONSE_ACTIONS, interaction_metrics, response_coverage
 
 ASR = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice")
 TTS = ("melo", "qwen3")
@@ -47,14 +47,14 @@ def latency_delta(groups):
     pairs = np.concatenate(values)
     point = quantile_delta(pairs)
     intervals = [None, None]
-    if len(values) >= MINIMUM_BOOTSTRAP_CLUSTERS:
+    if None not in groups and len(values) >= MINIMUM_BOOTSTRAP_CLUSTERS:
         rng = np.random.default_rng(0)
         draws = rng.integers(len(values), size=(2000, len(values)))
         deltas = [quantile_delta(np.concatenate([values[i] for i in draw])) for draw in draws]
         intervals = np.percentile(deltas, [2.5, 97.5], axis=0).T.tolist()
     return {
         "paired_samples": len(pairs),
-        "clusters": len(values),
+        "clusters": len(values) - (None in groups),
         "p50": float(point[0]),
         "p95": float(point[1]),
         "p50_ci95": intervals[0],
@@ -109,13 +109,13 @@ def binary_deltas(pairs):
         grouped = np.array(list(groups.values()))
         old_failures, new_failures, samples = grouped.sum(axis=0).tolist()
         interval = None
-        if len(grouped) >= MINIMUM_BOOTSTRAP_CLUSTERS and (new or fixed):
+        if None not in groups and len(grouped) >= MINIMUM_BOOTSTRAP_CLUSTERS and (new or fixed):
             rng = np.random.default_rng(0)
             draws = grouped[rng.integers(len(grouped), size=(2000, len(grouped)))].sum(axis=1)
             interval = np.percentile((draws[:, 1] - draws[:, 0]) / draws[:, 2], [2.5, 97.5]).tolist()
         results[metric] = {
             "paired_samples": samples,
-            "clusters": len(grouped),
+            "clusters": len(grouped) - (None in groups),
             "baseline_failures": old_failures,
             "candidate_failures": new_failures,
             "delta": (new_failures - old_failures) / samples,
@@ -138,15 +138,21 @@ def memory_peaks(report):
     }
 
 
+def new_behavior_failures(pairs):
+    return [old["id"] for old, new in pairs if old["ok"] and not new["ok"]]
+
+
 def compare_system(before, after):
     if before.get("language", "zh") != after.get("language", "zh"):
         raise ValueError("System reports differ in ASR language")
-    for key in ("protocol", "corpus_sha256", "split"):
+    for key in ("protocol", "corpus_sha256", "split", "cluster_by"):
         if before.get(key) != after.get(key):
             raise ValueError(f"System reports differ in {key}")
     pairs = list(zip(before["samples"], after["samples"], strict=True))
     if any((a["id"], a["action"], a["anchor"]) != (b["id"], b["action"], b["anchor"]) for a, b in pairs):
         raise ValueError("System reports have different cases, order, or timing anchors")
+    if any(a.get("cluster_id") != b.get("cluster_id") for a, b in pairs):
+        raise ValueError("System reports have different case clusters")
     feature_sources = {}
     for side, report in (("baseline", before), ("candidate", after)):
         feature_sources[side] = sorted(
@@ -175,7 +181,14 @@ def compare_system(before, after):
         },
         "features_observed": feature_sources,
         "fixed_behavior": [a["id"] for a, b in pairs if not a["ok"] and b["ok"]],
-        "new_behavior_failures": [a["id"] for a, b in pairs if a["ok"] and not b["ok"]],
+        "new_behavior_failures": new_behavior_failures(pairs),
+        "verified_playback": before.get("protocol") == REPLAY_PROTOCOL and bool(pairs),
+        "cluster_by": before.get("cluster_by"),
+        "response_coverage": {
+            "baseline": response_coverage(before["samples"]),
+            "candidate": response_coverage(after["samples"]),
+            "common_successes": sum(a["ok"] and b["ok"] for a, b in pairs if a["action"] in RESPONSE_ACTIONS),
+        },
         "hard_failures": {"baseline": hard_failures(before), "candidate": hard_failures(after)},
         "binary_deltas": binary_deltas(pairs),
         "latency_delta_ms": {},
@@ -290,12 +303,28 @@ def decide_timing(comparison, policy, split):
         verdict = "regressed"
     elif "insufficient_evidence" in statuses or verdict == "noninferior":
         verdict = "insufficient_evidence"
-    return {"verdict": verdict, "anchor": anchor, "primary": primary, "metrics": evaluated}
+    timing_verdict = verdict
+    behavior_gate = "insufficient_evidence"
+    if comparison.get("new_behavior_failures") or comparison["hard_failures"]["candidate"]:
+        behavior_gate = "regressed"
+        verdict = "regressed"
+    elif policy.get("require_no_new_failures") is True and comparison.get("verified_playback"):
+        behavior_gate = "passed"
+    elif verdict != "regressed":
+        verdict = "insufficient_evidence"
+    return {
+        "verdict": verdict,
+        "timing_verdict": timing_verdict,
+        "behavior_gate": behavior_gate,
+        "anchor": anchor,
+        "primary": primary,
+        "metrics": evaluated,
+    }
 
 
-def system_run(engines, directory, limit, reviewed, split):
+def system_run(engines, directory, limit, reviewed, split, cluster_by):
     asr, tts = engines
-    args = ["--asr", asr, "--tts", tts, "--out", str(directory)]
+    args = ["--asr", asr, "--tts", tts, "--out", str(directory), "--cluster-by", cluster_by]
     if limit is not None:
         args += ["--limit", str(limit)]
     if reviewed is not None:
@@ -416,6 +445,7 @@ def main():
     parser.add_argument("--prompts", type=Path, help="Fixed TTS text TSV")
     parser.add_argument("--reviewed", type=Path, help="Fixed system JSONL with human or dataset speech boundaries")
     parser.add_argument("--split", choices=("regression", "acceptance"), default="regression")
+    parser.add_argument("--cluster-by", choices=CLUSTER_BY, help="System replay clustering; acceptance uses the lock")
     parser.add_argument("--baseline", required=True, metavar="ENGINE_OR_REPORT")
     parser.add_argument("--candidate", required=True, metavar="ENGINE_OR_REPORT")
     parser.add_argument("--limit", type=int, choices=range(1, 16), metavar="1..15", help="Limit the system smoke suite")
@@ -425,6 +455,7 @@ def main():
     args = parser.parse_args()
     policy = None
     lock_digest = None
+    cluster_by = args.cluster_by or "auto"
     formal_asr = args.mode == "component" and args.suite == "asr" and args.split == "acceptance"
     if args.timing_policy:
         if (
@@ -442,6 +473,8 @@ def main():
         parser.error("The acceptance lock requires a reviewed acceptance A/B and timing policy")
     if args.split == "acceptance" and not (args.acceptance_lock and policy):
         parser.error("A formal decision requires --acceptance-lock and --policy")
+    if args.cluster_by and args.mode not in ("system", "combination"):
+        parser.error("--cluster-by applies to system or combination replay")
     if args.mode == "compare":
         if args.suite not in ("core", "tts", "asr") or any(
             (args.corpus, args.prompts, args.reviewed, args.limit, args.split != "regression", args.rounds != 1)
@@ -540,6 +573,10 @@ def main():
             ":".join(args.candidate),
         )
         lock_digest = verify_lock(*lock_args)
+        audit_mode = json.loads(args.acceptance_lock.read_text(encoding="utf-8"))["audit"].get("mode")
+        cluster_by = ACCEPTANCE_CLUSTER_BY.get(audit_mode)
+        if cluster_by is None or args.cluster_by is not None and args.cluster_by != cluster_by:
+            parser.error("System acceptance clustering must match the frozen audit mode")
     args.out.mkdir(parents=True, exist_ok=False)
     if args.mode == "component":
         comparisons = []
@@ -595,7 +632,9 @@ def main():
         if repeat % 2:
             order.reverse()
         runs = {
-            index: system_run(pair, folder / f"{index + 1}-{pair[0]}-{pair[1]}", args.limit, args.reviewed, args.split)
+            index: system_run(
+                pair, folder / f"{index + 1}-{pair[0]}-{pair[1]}", args.limit, args.reviewed, args.split, cluster_by
+            )
             for index, pair in order
         }
         round_report = {

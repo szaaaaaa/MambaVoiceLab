@@ -8,6 +8,7 @@ from pathlib import Path
 from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
 from evaluation.acceptance import PROTOCOL, verify_lock, verify_reviewed_audio
 from evaluation.asr.build_qwen3_corpus import read_rows, sha256
+from evaluation.end_to_end import ACCEPTANCE_CLUSTER_BY
 from evaluation.end_to_end.score_loopback import PAIRED_PROTOCOL, hardware_goals
 from evaluation.end_to_end.score_stability import stability_thresholds
 from evaluation.runner import asr_policy, config, timing_goals
@@ -84,6 +85,8 @@ def preflight(lock_path, policy_path, reviewed):
     missing.extend(f"{name} selection" for name in ("asr", "listening") if name in required and not lock.get(name))
     if missing:
         raise ValueError(f"Incomplete release policy or lock: {', '.join(missing)}")
+    if policy.get("require_no_new_failures") is not True:
+        raise ValueError("Release policy must require no new behavior failures")
     list(timing_goals(policy))
     held = {row["sample_id"]: row for row in read_rows(reviewed) if row["split"] == "acceptance"}
     root = reviewed.resolve().parent
@@ -155,6 +158,18 @@ def summarize(lock_path, policy_path, evidence):
             raise ValueError(f"Unknown verdict in {name} report: {verdict}")
         if verdict in PASS and not enough_bootstrap_clusters(name, decision):
             verdict = "insufficient_evidence"
+        if name == "system" and verdict in PASS:
+            comparison = report["comparisons"][0]
+            cluster_by = ACCEPTANCE_CLUSTER_BY.get(lock["audit"].get("mode"))
+            if (
+                policy.get("require_no_new_failures") is not True
+                or decision.get("behavior_gate") != "passed"
+                or not comparison.get("verified_playback")
+                or comparison.get("new_behavior_failures") != []
+                or cluster_by is None
+                or comparison.get("cluster_by") != cluster_by
+            ):
+                verdict = "insufficient_evidence"
         reports[name] = report
         gates[name] = {"verdict": verdict, "report": str(path), "sha256": sha256(path)}
     gates["resources"] = resource_gate(reports.get("system"), policy.get("resources", {}))

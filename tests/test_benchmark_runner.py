@@ -12,6 +12,7 @@ import evaluation.acceptance as acceptance
 import evaluation.runner as runner
 from evaluation.acceptance_report import preflight
 from evaluation.acceptance_report import summarize as release_summary
+from evaluation.end_to_end import REPLAY_PROTOCOL
 from evaluation.end_to_end.build_controlled_corpus import replace_pause
 from evaluation.end_to_end.build_humdial_corpus import crop
 from evaluation.end_to_end.interaction_metrics import interaction_metrics
@@ -44,6 +45,7 @@ def test_release_preflight_checks_inputs_and_required_reports(tmp_path, monkeypa
         row.update(audio=audio.name, sha256=acceptance.sha256(audio))
     reviewed.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     policy = {
+        "require_no_new_failures": True,
         "primary": "software_valid_content_first_audio_ms.p50",
         "timing": {
             "software_valid_content_first_audio_ms.p50": {
@@ -85,6 +87,12 @@ def test_release_preflight_checks_inputs_and_required_reports(tmp_path, monkeypa
 
     write_lock()
     assert preflight(lock_path, policy_path, reviewed)["required_reports"] == ["system", "hardware", "stability", "listening"]
+    policy["require_no_new_failures"] = False
+    write_lock()
+    with pytest.raises(ValueError, match="require no new behavior failures"):
+        preflight(lock_path, policy_path, reviewed)
+    policy["require_no_new_failures"] = True
+    write_lock()
     original = audio.read_bytes()
     audio.write_bytes(original + b"modified")
     with pytest.raises(ValueError, match="Acceptance audio changed"):
@@ -126,13 +134,37 @@ def test_system_acceptance_requires_frozen_policy_before_model_runs(tmp_path, mo
     assert not output.exists()
 
 
+def test_system_acceptance_uses_frozen_speaker_grouping(tmp_path, monkeypatch):
+    reviewed, output, policy, lock = (tmp_path / name for name in ("manifest.jsonl", "trial", "policy.json", "lock.json"))
+    lock.write_text('{"audit":{"mode":"cross-speaker"}}', encoding="utf-8")
+    policy.write_text(json.dumps(dict(
+        require_no_new_failures=True,
+        primary="commit_ms.p50",
+        timing={"commit_ms.p50": dict(minimum_gain_ms=100, max_regression_ms=20, minimum_clusters=10)},
+    )), encoding="utf-8")
+    monkeypatch.setattr(acceptance, "verify_lock", lambda *args: "locked")
+
+    def fake_run(pair, directory, limit, reviewed, split, cluster_by):
+        assert cluster_by == "speaker_id"
+        return dict(protocol=REPLAY_PROTOCOL, split=split, cluster_by=cluster_by, summary={}, samples=[])
+
+    monkeypatch.setattr(runner, "system_run", fake_run)
+    monkeypatch.setattr(sys, "argv", [
+        "runner", "--mode", "system", "--split", "acceptance", "--reviewed", str(reviewed), "--baseline", "whisper_base",
+        "--candidate", "whisper_turbo", "--acceptance-lock", str(lock), "--policy", str(policy), "--out", str(output),
+    ])
+    runner.main()
+    result = json.loads((output / "comparison.json").read_text(encoding="utf-8"))
+    assert result["comparisons"][0]["cluster_by"] == "speaker_id"
+
+
 def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path):
     def write(name, data):
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
-    policy = {"hardware": {}, "stability": {}, "resources": {"wddm_dedicated_mib": 4000}}
+    policy = {"hardware": {}, "stability": {}, "resources": {"wddm_dedicated_mib": 4000}, "require_no_new_failures": True}
     policy_path = write("policy", policy)
     models = ["whisper_turbo", "melo"]
     lock = write(
@@ -141,7 +173,7 @@ def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path
             protocol=acceptance.PROTOCOL,
             policy_sha256=acceptance.sha256(policy_path),
             manifest_sha256="reviewed",
-            audit={"used_inventory_hashes": ["known"]},
+            audit={"used_inventory_hashes": ["known"], "mode": "personal-session"},
             baseline=":".join(models),
             candidate=":".join(models),
         ),
@@ -152,8 +184,15 @@ def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path
         order=[models, models],
         timing_policy=policy,
         decision_scope="software_replay",
-        timing_decision={"anchor": "human_reviewed", "verdict": "improved", "metrics": {"p50": {"clusters": 10}}},
-        comparisons=[{"memory_peaks": {"wddm_dedicated_mib": {"candidate": 2000}}}],
+        timing_decision={
+            "anchor": "human_reviewed", "verdict": "improved", "behavior_gate": "passed", "metrics": {"p50": {"clusters": 10}}
+        },
+        comparisons=[{
+            "memory_peaks": {"wddm_dedicated_mib": {"candidate": 2000}},
+            "verified_playback": True,
+            "new_behavior_failures": [],
+            "cluster_by": "session_id",
+        }],
     )
     software_only = {"system": write("system", system)}
     partial = release_summary(lock, policy_path, software_only)
@@ -178,6 +217,10 @@ def test_release_summary_requires_matching_and_complete_formal_evidence(tmp_path
         ),
     }
     assert release_summary(lock, policy_path, evidence)["verdict"] == "improved"
+    system["comparisons"][0]["cluster_by"] = "speaker_id"
+    write("system", system)
+    assert release_summary(lock, policy_path, evidence)["gates"]["system"]["verdict"] == "insufficient_evidence"
+    system["comparisons"][0]["cluster_by"] = "session_id"
     system["timing_decision"]["metrics"]["p50"]["clusters"] = 2
     write("system", system)
     assert release_summary(lock, policy_path, evidence)["gates"]["system"]["verdict"] == "insufficient_evidence"
@@ -387,10 +430,11 @@ def test_pareto_keeps_candidates_if_common_cohort_cannot_prove_dominance():
             dict(id=f"turn-{index}", anchor="constructed", action="respond", ttfs_ms=delay, ok=True, trace=[])
             for index, delay in enumerate(delays)
         ]
-        return dict(protocol="p", corpus_sha256="same", split="regression", summary={}, samples=rows)
+        return dict(protocol=REPLAY_PROTOCOL, corpus_sha256="same", split="regression", summary={}, samples=rows)
 
     policy = dict(
-        anchor="constructed", objectives={"ttfs_ms.p50": dict(minimum_clusters=2, max_worse=20, minimum_gain=100)}
+        anchor="constructed", objectives={"ttfs_ms.p50": dict(minimum_clusters=2, max_worse=20, minimum_gain=100)},
+        require_no_new_failures=True,
     )
     assert rank(dict(fast=report([100, 200]), slow=report([300, 400])), policy)["frontier"] == ["fast", "slow"]
     fast, slow = report([100] * 10), report([300] * 10)
@@ -404,6 +448,55 @@ def test_pareto_keeps_candidates_if_common_cohort_cannot_prove_dominance():
     assert evidence["frontier"] == ["fast"]
     assert evidence["excluded"]["slow"]["wddm_shared_mib"] == {"peak": 300, "budget": 256}
     assert evidence["excluded"]["missing"]["wddm_shared_mib"]["peak"] is None
+
+
+def test_fast_surviving_replies_do_not_promote_a_candidate_that_drops_half_the_tasks():
+    metric = "software_valid_content_first_audio_ms"
+    rows = [
+        dict(id=str(i), action="respond", anchor="human_reviewed", ok=True, trace=[], content_status="played", **{metric: 300})
+        for i in range(20)
+    ]
+    baseline = dict(protocol=REPLAY_PROTOCOL, split="acceptance", summary={}, samples=rows)
+    candidate = dict(baseline, samples=[
+        dict(row, ok=i < 10, content_status="played" if i < 10 else "timeout", **{metric: 100 if i < 10 else None})
+        for i, row in enumerate(rows)
+    ])
+    comparison = compare_system(baseline, candidate)
+    coverage = comparison["response_coverage"]
+    assert (coverage["baseline"]["expected"], coverage["candidate"]["successful"], coverage["common_successes"]) == (20, 10, 10)
+    assert coverage["candidate"]["timeouts"] == 10
+    name = f"{metric}.p50"
+    timing_policy = dict(primary=name, timing={name: dict(minimum_gain_ms=100, max_regression_ms=0, minimum_clusters=10)})
+    assert runner.decide_timing(comparison, timing_policy, "acceptance")["timing_verdict"] == "improved"
+    timing_policy["require_no_new_failures"] = True
+    assert runner.decide_timing(comparison, timing_policy, "acceptance")["verdict"] == "regressed"
+    pareto_policy = dict(
+        anchor="human_reviewed", objectives={name: dict(minimum_gain=100, max_worse=0, minimum_clusters=10)}
+    )
+    assert rank(dict(baseline=baseline, candidate=candidate), pareto_policy)["frontier"] == ["baseline", "candidate"]
+    pareto_policy["require_no_new_failures"] = True
+    ranked = rank(dict(baseline=baseline, candidate=candidate), pareto_policy)
+    assert ranked["frontier"] == ["baseline"]
+    assert len(ranked["excluded"]["candidate"]["new_behavior_failures"]) == 10
+
+
+def test_reviewed_replay_clusters_by_study_unit_including_conversation_turns():
+    cases = [
+        dict(id=str(i), action="respond", anchor="human_reviewed", reference="测试", speech_start_sample=0,
+             speech_end_sample=1600, source_recording_id=f"file-{i}", speaker_id="speaker",
+             session_id=f"session-{i % 2}", text_group_id="task")
+        for i in range(20)
+    ]
+    samples = [dict(id=case["id"], action="respond", anchor="human_reviewed", trace=[], ok=True) for case in cases]
+    for unit, count in (("session_id", 2), ("speaker_id", 1), ("text_group_id", 1), ("auto", 2)):
+        attach_input_scores(samples, cases, unit)
+        assert len({row["cluster_id"] for row in samples}) == count
+        assert runner.latency_delta({row["cluster_id"]: [(100, 90)] for row in samples})["p50_ci95"] is None
+    for i, case in enumerate(cases):
+        case["turn_index"] = i // 2 + 1
+    attach_input_scores(samples, cases, "speaker_id")
+    assert {row["cluster_id"] for row in samples} == {"speaker"}
+    assert samples[1]["session_id"] == "session-1"
 
 
 def test_humdial_stop_uses_real_utterance_instead_of_the_initial_question(tmp_path):
@@ -599,11 +692,15 @@ def test_timing_gate_distinguishes_engineering_gain_and_formal_proof():
     policy = dict(anchor="human_reviewed", primary="commit_ms.p50", timing={"commit_ms.p50": goal})
     comparison = dict(
         hard_failures={"candidate": {}},
+        verified_playback=True,
         latency_delta_ms={"commit_ms": {"human_reviewed": dict(p50=-110, p50_ci95=[-160, -100], clusters=9)}},
     )
     timing = comparison["latency_delta_ms"]["commit_ms"]["human_reviewed"]
     assert runner.decide_timing(comparison, policy, "acceptance")["verdict"] == "insufficient_evidence"
     timing.update(clusters=10, p50_ci95=[-160, -40])
+    assert runner.decide_timing(comparison, policy, "regression")["verdict"] == "insufficient_evidence"
+    assert runner.decide_timing(comparison, policy, "regression")["timing_verdict"] == "improved"
+    policy["require_no_new_failures"] = True
     assert runner.decide_timing(comparison, policy, "regression")["verdict"] == "improved"
     assert runner.decide_timing(comparison, policy, "acceptance")["verdict"] == "insufficient_evidence"
     comparison["hard_failures"]["candidate"]["stale_generation"] = ["trial"]
@@ -666,7 +763,8 @@ def test_system_rounds_reverse_process_order_without_losing_pairing(tmp_path, mo
     out = tmp_path / "rounds"
     calls = []
 
-    def fake_run(pair, directory, limit, reviewed, split):
+    def fake_run(pair, directory, limit, reviewed, split, cluster_by):
+        assert cluster_by == "auto"
         calls.append(pair[0])
         sample = dict(id="one", action="respond", anchor="energy_proxy", trace=[], ok=True, ttfs_ms=10 + len(calls))
         return dict(protocol="pi", corpus_sha256="same", summary={"passed": 1}, samples=[sample])

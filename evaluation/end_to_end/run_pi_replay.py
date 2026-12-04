@@ -21,8 +21,8 @@ from evaluation.asr.build_public_corpus import verify_benchmark_corpus
 from evaluation.asr.build_qwen3_corpus import TECHNICAL_CORPUS, read_rows
 from evaluation.asr.mixed_metrics import LATIN_WORD, mixed_scores, mixed_tokens, summarize_mixed
 from evaluation.asr.replay_realtime import CASES, load_audio
-from evaluation.end_to_end import TIMING_METRICS
-from evaluation.end_to_end.interaction_metrics import interaction_metrics
+from evaluation.end_to_end import ACCEPTANCE_CLUSTER_BY, CLUSTER_BY, REPLAY_PROTOCOL, TIMING_METRICS
+from evaluation.end_to_end.interaction_metrics import interaction_metrics, response_coverage
 from inference.model_hub import REPO_ROOT
 
 
@@ -163,7 +163,7 @@ def prepare_reviewed(manifest, directory, split):
             "speaker_id": row["speaker_id"],
             "text_group_id": row["text_group_id"],
         }
-        for key in ("condition", "source_recording_id", "pause_ms", "language", "turn_index"):
+        for key in ("condition", "source", "source_recording_id", "pause_ms", "language", "turn_index"):
             if key in row:
                 case[key] = row[key]
         if "turn_index" in case and (
@@ -216,6 +216,7 @@ def wait_ready(server, ready):
 
 def summarize(samples):
     summary = {"passed": sum(row["ok"] for row in samples), "samples": len(samples)}
+    summary["response_coverage"] = response_coverage(samples)
     summary["backend_errors"] = sum(row.get("error") is not None for row in samples)
     summary["interaction"] = interaction_metrics(samples)
     summary["by_action"] = {
@@ -298,10 +299,9 @@ def summarize(samples):
     return summary
 
 
-def attach_input_scores(samples, cases):
+def attach_input_scores(samples, cases, cluster_by="auto"):
     rows = []
     en_refs, en_hyps = [], []
-    speakers = {case.get("speaker_id") for case in cases}
     for sample, case in zip(samples, cases, strict=True):
         if sample["id"] != case["id"]:
             raise ValueError("System result does not match the frozen case order")
@@ -311,13 +311,16 @@ def attach_input_scores(samples, cases):
         submitted = [event["text"] for event in trace if event["type"] == "pi.submit"]
         sample["hypothesis"] = " ".join(final)
         sample["submitted_text"] = " ".join(submitted)
-        sample["cluster_id"] = (
-            case.get("source_recording_id")
-            or (case.get("speaker_id") if len(speakers) > 1 else None)
-            or case.get("session_id", case["reference"])
-        )
+        if cluster_by != "auto":
+            sample["cluster_id"] = case.get(cluster_by)
+        elif case.get("source") == "ascend":
+            sample["cluster_id"] = case.get("speaker_id")
+        elif "turn_index" in case or case.get("anchor") == "human_reviewed":
+            sample["cluster_id"] = case.get("session_id")
+        else:
+            sample["cluster_id"] = case.get("text_group_id") or case["reference"]
         if "turn_index" in case:
-            sample["session_id"] = sample["cluster_id"] = case["session_id"]
+            sample["session_id"] = case["session_id"]
             sample["turn_index"] = case["turn_index"]
         for key in ("condition", "pause_ms", "noise_exposure_ms"):
             if key in case:
@@ -443,9 +446,12 @@ def run(
     soak_seconds=None,
     wddm_gpu_memory=True,
     streamed_tts=False,
+    cluster_by="auto",
 ):
     if reviewed is None and split != "regression":
         raise ValueError("Acceptance requires an explicit reviewed manifest")
+    if cluster_by not in CLUSTER_BY or split == "acceptance" and cluster_by not in ACCEPTANCE_CLUSTER_BY.values():
+        raise ValueError("Acceptance requires speaker or session grouping from the frozen study")
     if streamed_tts and (split != "regression" or soak_seconds is not None):
         raise ValueError("Streamed TTS uses standalone regression only")
     config_path = config.resolve() if config else REPO_ROOT / "configs/default.yaml"
@@ -523,7 +529,7 @@ def run(
                     server.kill()
                     server.wait(timeout=10)
     report = json.loads(output.read_text(encoding="utf-8"))
-    report["protocol"] = "pi-local-software-streamed-tts-v1" if streamed_tts else "pi-local-software-realtime-v2"
+    report["protocol"] = "pi-local-software-streamed-tts-v1" if streamed_tts else REPLAY_PROTOCOL
     report["asr"], report["tts"] = asr, tts
     report["language"] = language
     if sha256(config_path.read_bytes()).hexdigest() != config_sha256:
@@ -533,6 +539,7 @@ def run(
     report["runtime_config_sha256"] = config_sha256
     report["code_sha256"] = initial_code_sha256
     report["split"] = split
+    report["cluster_by"] = cluster_by
     report["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
     report["corpus_sha256"] = sha256(
         json.dumps(
@@ -548,7 +555,7 @@ def run(
             {**cases[index % len(cases)], "id": f"{cases[index % len(cases)]['id']}-soak-{index + 1}"}
             for index in range(len(report["samples"]))
         ]
-    input_quality = attach_input_scores(report["samples"], scoring_cases)
+    input_quality = attach_input_scores(report["samples"], scoring_cases, cluster_by)
     report["summary"] = summarize(report["samples"])
     report["summary"]["input_quality"] = input_quality
     report["wddm_gpu_memory"] = memory
@@ -574,6 +581,7 @@ if __name__ == "__main__":
         "--reviewed", type=Path, help="JSONL with verified audio and human or dataset speech boundaries"
     )
     parser.add_argument("--split", choices=("regression", "acceptance"), default="regression")
+    parser.add_argument("--cluster-by", choices=CLUSTER_BY, default="auto")
     parser.add_argument("--limit", type=int, choices=range(1, 16), metavar="1..15")
     parser.add_argument(
         "--soak-seconds", type=int, help="Repeat standalone responses on one Pi connection for this duration"
@@ -596,5 +604,6 @@ if __name__ == "__main__":
         args.soak_seconds,
         not args.no_wddm_gpu_memory,
         args.streamed_tts,
+        args.cluster_by,
     )
     sys.exit(bool(report["summary"]["backend_errors"] or report["warmup"].get("error")))

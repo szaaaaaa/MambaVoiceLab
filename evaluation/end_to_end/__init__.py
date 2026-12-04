@@ -1,5 +1,9 @@
 """VoiceAgent module package."""
 
+REPLAY_PROTOCOL = "pi-local-software-realtime-v3"
+ACCEPTANCE_CLUSTER_BY = {"cross-speaker": "speaker_id", "personal-session": "session_id"}
+CLUSTER_BY = ("auto", "speaker_id", "session_id", "text_group_id")
+
 TIMING_METRICS = (
     "vad_onset_ms",
     "vad_input_onset_error_ms",
@@ -15,4 +19,5 @@ TIMING_METRICS = (
     "software_valid_content_first_audio_ms",
     "cancel_sent_ms",
     "software_stop_ms",
+    "software_resume_ms",
 )

@@ -606,7 +606,7 @@ text_001
 
 独立验收还需检查与训练集、验证集、热词表构建样本重合的情况。公开模型预训练数据不可完全获知，只能保证项目自身未引入额外泄漏，不能证明模型从未见过公开 Benchmark。
 
-`evaluation.acceptance` 接收带人工尾点的留出清单和一份或多份已使用语料清单，核对文件哈希、归一化文本、任务组、源音频和会话 ID。`cross-speaker` 同时核对已登记说话人，`personal-session` 允许同一人另录的独立会话。已用清单也同时用于登记训练、验证和热词来源。漏填的来源和近义改写需要人工核对。
+`evaluation.acceptance` 接收带人工尾点的留出清单和一份或多份已使用语料清单，核对文件哈希、归一化文本、任务组、源音频和会话 ID。`cross-speaker` 同时核对已登记说话人，系统评分按说话人分组。`personal-session` 允许同一人另录的独立会话，系统评分按会话分组。已用清单也同时用于登记训练、验证和热词来源。漏填的来源和近义改写需要人工核对。工程回归可显式传入 `--cluster-by speaker_id`、`session_id` 或 `text_group_id`。缺少所选组 ID 的样本保留在点估计和计数中，该指标的区间置空。
 
 验收锁保存代码、数据清单和政策的 SHA-256，以及冻结的两套模型配置。运行正式时延或行为判定前通过 `--acceptance-lock` 验证这些信息，结束后再次校验。模型权重与运行配置仍由各次报告记录。命令中的路径对应本地准备完成的清单。
 
@@ -993,10 +993,13 @@ TTS 首版固定文本由项目提供，使用独立进程中的 Whisper Turbo �
 
 系统实验可在运行前传入 `--timing-policy <JSON>`，将主指标、退化容许值和最少分组数随报告保存。脚本按第 11.1 节区分回归阶段与验收阶段的时延判定。发布仍需要行为、资源及真机门禁。以下示例使用能量代理的工程回归口径。
 
+报告同时列出预期回复数、两侧通过数、共同通过数、内容缺失和超时。时延仍在双方可配对的用例上计算。固定回放要求普通回复播出约定的内容句；连续会话中，后续预期打断实际取消了原回复时，单列为预期中止。打断检查取消后 100 ms 内停声，并观察至少 200 ms 静音。附和要求原回复在用户尾音后 1 秒内有可听输出，或在该观察窗内确认自然播完。
+
 带独立验收锁的 Pi 对照报告将 `decision_scope` 标为 `software_replay`，判定范围为软件回放。
 
 ```json
 {
+  "require_no_new_failures": true,
   "anchor": "energy_proxy",
   "primary": "software_valid_first_audio_ms.p50",
   "timing": {
@@ -1011,9 +1014,9 @@ TTS 首版固定文本由项目提供，使用独立进程中的 Whisper Turbo �
 
 `software_first_audio_ms` 保留提前抢话的负值用于诊断，`software_valid_first_audio_ms` 只纳入通过预期动作并在尾点之后产生首音的用例。系统回放的回复文本由固定宿主提供。
 
-`--timing-policy` 也接受 `behavior` 判定。键名使用报告中的失败指标，例如 `mid_pause_cutoff`，改善与容许退化以百分点传入 `minimum_gain_pp`、`max_regression_pp`，`minimum_clusters` 指明最小独立组数。它可以用于主指标或副作用。工程复查可将策略传给 `--mode compare`，独立验收的策略须在运行前冻结。
+`--timing-policy` 也接受 `behavior` 判定。键名使用报告中的失败指标，例如 `mid_pause_cutoff`，改善与容许退化以百分点传入 `minimum_gain_pp`、`max_regression_pp`，`minimum_clusters` 指明最小独立组数。它可以用于主指标或副作用。自动晋级须冻结 `require_no_new_failures: true` 并使用新版回放，两侧间任何新增失败都阻止候选晋级。缺少声明或使用旧回放时，时延专项结论仍见 `timing_verdict`。工程复查可将策略传给 `--mode compare`，独立验收的策略须在运行前冻结。
 
-`evaluation.pareto --policy <JSON> --report <报告> --report <报告> --out <文件>` 可筛选同一协议、清单和语言的配置。`objectives` 中可指定时延目标或 `behavior.<失败指标>`，分别用毫秒、百分点填写 `minimum_gain`、`max_worse` 和最小组数 `minimum_clusters`，并指定 `anchor`。每个目标只使用所有配置都能评估的共同用例。置信区间不足时保留候选。可另外声明 `max_torch_reserved_mib`、`max_wddm_dedicated_mib` 或 `max_wddm_shared_mib` 作为资源预算。声明预算后，缺少对应读数或超过预算的配置被排除。普通配对报告列出两组可用的资源峰值及差值。
+`evaluation.pareto --policy <JSON> --report <报告> --report <报告> --out <文件>` 可筛选同一协议、清单、分组口径和语言的配置。自动淘汰须声明 `require_no_new_failures: true` 并使用新版回放。第一个报告是固定基线，相对它新增失败的候选被排除，候选之间的淘汰也不能引入新增失败。`objectives` 中可指定时延目标或 `behavior.<失败指标>`，分别用毫秒、百分点填写 `minimum_gain`、`max_worse` 和最小组数 `minimum_clusters`，并指定 `anchor`。每个目标只使用所有合格配置都能评估的共同用例。置信区间不足时保留候选。可另外声明 `max_torch_reserved_mib`、`max_wddm_dedicated_mib` 或 `max_wddm_shared_mib` 作为资源预算。声明预算后，缺少对应读数或超过预算的配置被排除。
 
 `evaluation.tts.seed_score` 可把保存的合成音频交给 [Seed 官方中文评分脚本](https://github.com/BytedanceSpeech/seed-tts-eval/blob/752f4297f090c46bb1a55a1f7439e5944ddefe8d/run_wer.py)，超出或缺少样本会报错。入口接收 `--python`、`--script`、`--synthesis` 和 `--out`，并支持通过 `--packages` 使用隔离的评分依赖和通过 `--model-root` 读取本地 Paraformer 权重。报告记录文件哈希、逐句结果和官方口径的逐句 CER 均值。固定音色模式可评估可懂度，零样本音色相似度要求模型具备参考语音条件生成能力。
 

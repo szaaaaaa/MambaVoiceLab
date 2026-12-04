@@ -6,8 +6,15 @@ import math
 from itertools import combinations
 from pathlib import Path
 
-from evaluation.end_to_end import TIMING_METRICS
-from evaluation.runner import binary_outcomes, compare_system, hard_failures, memory_peaks, write_report
+from evaluation.end_to_end import REPLAY_PROTOCOL, TIMING_METRICS
+from evaluation.runner import (
+    binary_outcomes,
+    compare_system,
+    hard_failures,
+    memory_peaks,
+    new_behavior_failures,
+    write_report,
+)
 
 
 def dominates(intervals, axes, direction):
@@ -44,7 +51,8 @@ def rank(reports, policy):
     eligible = {}
     excluded = {}
     reference = next(iter(reports.values()))
-    identity = ("protocol", "corpus_sha256", "split")
+    identity = ("protocol", "corpus_sha256", "split", "cluster_by")
+    promotes = policy.get("require_no_new_failures") is True and reference.get("protocol") == REPLAY_PROTOCOL
     cases = [(row["id"], row["action"], row["anchor"]) for row in reference["samples"]]
     budgets = {
         name: policy[f"max_{name}"]
@@ -63,6 +71,10 @@ def rank(reports, policy):
         if [(row["id"], row["action"], row["anchor"]) for row in report["samples"]] != cases:
             raise ValueError("Pareto reports must share ordered cases and anchors")
         failures = hard_failures(report)
+        if promotes:
+            regressions = new_behavior_failures(zip(reference["samples"], report["samples"], strict=True))
+            if regressions:
+                failures["new_behavior_failures"] = regressions
         peaks = memory_peaks(report)
         for metric, budget in budgets.items():
             peak = peaks[metric]
@@ -113,9 +125,11 @@ def rank(reports, policy):
                 interval = evidence.get(f"{item}_ci95")
             intervals[name] = interval if evidence.get("clusters", 0) >= goal["minimum_clusters"] else None
 
-        if dominates(intervals, axes, 1):
+        left_to_right = zip(eligible[left]["samples"], eligible[right]["samples"], strict=True)
+        right_to_left = zip(eligible[right]["samples"], eligible[left]["samples"], strict=True)
+        if promotes and dominates(intervals, axes, 1) and not new_behavior_failures(left_to_right):
             dominated.setdefault(left, []).append(right)
-        if dominates(intervals, axes, -1):
+        if promotes and dominates(intervals, axes, -1) and not new_behavior_failures(right_to_left):
             dominated.setdefault(right, []).append(left)
         comparisons.append({"baseline": left, "candidate": right, "candidate_minus_baseline_ci95": intervals})
 
@@ -123,6 +137,7 @@ def rank(reports, policy):
     certain = {name: [other for other in stronger if other not in dominated] for name, stronger in dominated.items()}
     certain = {name: stronger for name, stronger in certain.items() if stronger}
     return {
+        "promotion_enabled": promotes,
         "policy": policy,
         "frontier": [name for name in eligible if name not in certain],
         "excluded": excluded,

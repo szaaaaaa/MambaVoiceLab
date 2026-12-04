@@ -4,6 +4,10 @@ import type { EventPayloadMap, ProtocolEventType } from "@voice-agent/protocol";
 import { SpeechWsClient } from "@voice-agent/speech";
 import type { PiExtensionAPI, PiExtensionContext } from "../../packages/pi-voice/src/pi-host-types.js";
 import { PiVoiceSessionController } from "../../packages/pi-voice/src/voice-session.js";
+import {
+  backchannelResumeMs, CANCEL_GRACE_MS, hasStalePlayback, replyContent, RESUME_WINDOW_MS, STOP_SILENCE_MS,
+  type AudioSpan,
+} from "./replay_playback.js";
 
 interface ReplayCase {
   id: string;
@@ -15,13 +19,6 @@ interface ReplayCase {
   context_pcm?: string;
   session_id?: string;
   turn_index?: number;
-}
-
-interface AudioSpan {
-  first_ms: number;
-  last_ms: number;
-  generation_id: string;
-  sentence_index: number | null;
 }
 
 interface Observation {
@@ -191,7 +188,10 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     max_jitter_ms = 0;
     const ignore = trial.action === "ignore";
     const recover = trial.action === "interrupt_then_respond";
-    const overlap = recover || trial.action === "stop" || trial.action === "keep_playing";
+    const stopping = recover || trial.action === "stop";
+    const keepPlaying = trial.action === "keep_playing";
+    const overlap = stopping || keepPlaying;
+    const expectsReply = recover || !overlap && !ignore;
     const traceStart = index === 0 ? 0 : trace.length;
     let previousIdle = true;
     let contextSubmit: string | undefined;
@@ -217,9 +217,12 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     const sourceGeneration = source?.generation_id;
     const interventionStart = trial.context_pcm || index > 0 ? trace.length : traceStart;
     const { began: start, offset: intervention_pts_offset_ms } = await feedPcm(trial.pcm);
+    const speechEnd = start + trial.speech_end_sample / 16;
+    const speechStart = start + trial.speech_start_sample / 16;
     const streamError = () => streamedTts && trace.slice(interventionStart).some((event) => event.type === "error");
     let replyGeneration: string | null | undefined;
-    if ((!overlap || recover) && !ignore) {
+    let audioTimedOut = false;
+    if (expectsReply) {
       const replyChunk = () => trace.slice(interventionStart).find(
         (event) => event.type === "tts.chunk" && event.generation_id !== sourceGeneration,
       );
@@ -230,8 +233,8 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
         && replyChunk()) {
         replyGeneration = replyChunk()?.generation_id;
         const query = replyGeneration ? `?generation=${encodeURIComponent(replyGeneration)}` : "";
-        await getJson<{ ready: boolean }>(`${base}/benchmark/audio-ready${query}`);
-      }
+        audioTimedOut = !(await getJson<{ ready: boolean }>(`${base}/benchmark/audio-ready${query}`)).ready;
+      } else audioTimedOut = !streamError();
     } else {
       await sleep(overlap && !continuous ? 900 : 300);
     }
@@ -256,13 +259,20 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
         return playbackComplete;
       }, 240_000);
     }
+    const targetCancel = () => trace.slice(interventionStart).find((event) =>
+      event.type === "sent:generation.cancel" && sourceGeneration != null
+      && (event.payload as EventPayloadMap["generation.cancel"]).target_generation_id === sourceGeneration);
+    const cancelDeadline = targetCancel()?.at_ms;
+    if (stopping && cancelDeadline !== undefined) {
+      const remaining = cancelDeadline + CANCEL_GRACE_MS + STOP_SILENCE_MS - performance.now();
+      if (remaining > 0) await sleep(remaining + 20);
+    }
+    const observedThrough = performance.now();
     const observations = await getJson<Observation>(observationUrl, "POST");
     const intervention = trace.slice(interventionStart);
     const emitted = intervention.filter((event) => event.type === "pi.submit");
     const receivedFinal = intervention.filter((event) => event.type === "asr.final");
     const cancels = intervention.filter((event) => event.type === "sent:generation.cancel");
-    const speechEnd = start + trial.speech_end_sample / 16;
-    const speechStart = start + trial.speech_start_sample / 16;
     const vadStart = intervention.find((event) => event.type === "vad.start")?.at_ms;
     function measureStream() {
       const deltas = intervention.filter((event) => event.type === "pi.text_delta");
@@ -295,38 +305,49 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     const ttsStream = streamedTts ? measureStream() : undefined;
     const oldVoice = observations.audio.filter((frame) => frame.generation_id === sourceGeneration);
     const oldStopped = oldVoice.at(-1)?.last_ms;
-    const lateChunk = sourceGeneration != null && cancels.length > 0 && intervention.some(
-      (event) => event.type === "tts.chunk" && event.generation_id === sourceGeneration && event.at_ms > cancels[0]!.at_ms + 100,
+    const cancelAt = targetCancel()?.at_ms;
+    if (sourceGeneration && cancelAt !== undefined && !cancelled.has(sourceGeneration)) cancelled.set(sourceGeneration, cancelAt);
+    const lateChunk = cancelAt !== undefined && intervention.some(
+      (event) => event.type === "tts.chunk" && event.generation_id === sourceGeneration && event.at_ms > cancelAt + CANCEL_GRACE_MS,
     );
-    const stalePlayback = observations.audio.some((frame) => {
-      const cancelledAt = cancelled.get(frame.generation_id);
-      return cancelledAt !== undefined && frame.first_ms + synchronization.offset > cancelledAt + 100;
-    });
-    if (sourceGeneration && cancels[0]) cancelled.set(sourceGeneration, cancels[0].at_ms);
-    const oldReplay = lateChunk || stalePlayback;
-    const firstVoice = (continuous || recover) && !ignore
+    const oldReplay = lateChunk || hasStalePlayback(observations.audio, cancelled, synchronization.offset);
+    const stopConfirmed = cancelAt !== undefined && oldStopped !== undefined && !oldReplay
+      && observedThrough >= cancelAt + CANCEL_GRACE_MS + STOP_SILENCE_MS
+      && observedThrough - (oldStopped + synchronization.offset) >= STOP_SILENCE_MS;
+    const firstVoice = expectsReply
       ? observations.audio.find((frame) => replyGeneration && frame.generation_id === replyGeneration)?.first_ms
       : observations.audio[0]?.first_ms;
-    const contentRequest = intervention.find((event) => {
-      if (!replyGeneration || event.generation_id !== replyGeneration || event.type !== "sent:tts.synthesize") return false;
+    const contentRequest = synthesisRequests().find((event) => {
       const { text } = event.payload as EventPayloadMap["tts.synthesize"];
-      return text === answer[1] || text === opening[1];
+      return replyGeneration != null && (streamedTts || text === answer[1] || text === opening[1]);
     });
     const contentSentence = (contentRequest?.payload as EventPayloadMap["tts.synthesize"] | undefined)?.sentence_index;
     const committed = emitted[0]?.at_ms;
     const early = !ignore && committed !== undefined && committed < speechEnd;
-    const overlapConfirmed = oldVoice.some((frame) => frame.last_ms + synchronization.offset >= speechStart);
+    const overlapConfirmed = oldVoice.some((frame) =>
+      frame.last_ms + synchronization.offset >= speechStart && frame.first_ms + synchronization.offset <= speechEnd);
+    const resumed = keepPlaying ? backchannelResumeMs(oldVoice, speechEnd - synchronization.offset) : null;
+    const lastRequest = trace.findLast((event) =>
+      sourceGeneration != null && event.type === "sent:tts.synthesize" && event.generation_id === sourceGeneration);
+    const completedDuringOverlap = keepPlaying && lastRequest && trace.some((event) => {
+      if (event.type !== "playback.cursor" || event.generation_id !== sourceGeneration
+        || event.at_ms < speechStart || event.at_ms > speechEnd + RESUME_WINDOW_MS) return false;
+      const cursor = event.payload as EventPayloadMap["playback.cursor"];
+      const request = lastRequest.payload as EventPayloadMap["tts.synthesize"];
+      return request.text === opening[1] && cursor.mode === "idle" && cursor.played_char_index >= request.char_end;
+    });
     const context = intervention.find((event) => event.type === "pi.context")?.payload as
       { turnId?: string; heardPrefix?: string; unheardSuffix?: string } | undefined;
     const prefixMatches = Boolean(context?.heardPrefix?.trim() && context?.unheardSuffix?.trim());
     const prefix_recovered = recover && prefixMatches && (!continuous || context?.turnId === source?.turn_id);
     let ok: boolean;
     if (recover) {
-      ok = overlapConfirmed && cancels.length === 1 && emitted.length === 1 && prefix_recovered && !early && firstVoice !== undefined;
+      ok = overlapConfirmed && stopConfirmed && cancels.length === 1 && emitted.length === 1
+        && prefix_recovered && !early && firstVoice !== undefined;
     } else if (trial.action === "stop") {
-      ok = overlapConfirmed && cancels.length === 1 && emitted.length === 0;
-    } else if (trial.action === "keep_playing") {
-      ok = overlapConfirmed && cancels.length === 0 && emitted.length === 0;
+      ok = overlapConfirmed && stopConfirmed && cancels.length === 1 && emitted.length === 0;
+    } else if (keepPlaying) {
+      ok = overlapConfirmed && cancels.length === 0 && emitted.length === 0 && (resumed !== null || Boolean(completedDuringOverlap));
     } else if (ignore) {
       ok = vadStart === undefined && receivedFinal.length === 0 && emitted.length === 0 && firstVoice === undefined;
     } else {
@@ -345,19 +366,25 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
       interrupted_turn_id: context?.turnId ?? null,
       max_jitter_ms, clock_sync_error_ms: synchronization.error_ms, early_commit: early,
       overlap_confirmed: overlap ? overlapConfirmed : null, old_audio_replayed: oldReplay,
+      stop_confirmed: stopping ? stopConfirmed : null,
+      software_resume_ms: keepPlaying && ok ? resumed : null,
       speech_start_ms: ignore ? null : speechStart,
       speech_end_ms: ignore ? null : speechEnd,
       detected_speech: vadStart !== undefined,
       vad_onset_ms: ignore || vadStart === undefined ? null : vadStart - speechStart,
-      cancel_sent_ms: (trial.action === "stop" || recover) && cancels.length ? cancels[0]!.at_ms - speechStart : null,
+      cancel_sent_ms: stopping && cancelAt !== undefined ? cancelAt - speechStart : null,
       ttfs_ms: !ignore && receivedFinal.length ? receivedFinal.at(-1)!.at_ms - speechEnd : null,
       commit_ms: ignore || committed === undefined ? null : committed - speechEnd,
       software_first_audio_ms: ignore || overlap && !recover || firstVoice === undefined ? null : firstVoice + synchronization.offset - speechEnd,
       reply_generation_id: replyGeneration ?? null,
       content_sentence_index: contentSentence ?? null,
+      content_status: (expectsReply ? "missing" : "not_expected") as ReturnType<typeof replyContent> | "not_expected",
+      audio_wait_timed_out: audioTimedOut,
+      intended_cancel: stopping && overlapConfirmed && sourceGeneration && cancelAt !== undefined
+        ? { generation: sourceGeneration, at_ms: cancelAt } : null,
       software_content_first_audio_ms: null as number | null,
       ...(ttsStream && { tts_stream: ttsStream }),
-      software_stop_ms: (trial.action === "stop" || recover) && cancels.length > 0 && overlapConfirmed && oldStopped !== undefined && !oldReplay
+      software_stop_ms: stopping && stopConfirmed && overlapConfirmed && oldStopped !== undefined
         ? oldStopped + synchronization.offset - speechStart : null,
       ...observations,
     };
@@ -382,23 +409,14 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
         && frame.sentence_index === last.content_sentence_index)) {
       // Observe the end of the session without changing inter-turn pacing.
       const query = new URLSearchParams({ generation: last.reply_generation_id, sentence: String(last.content_sentence_index) });
-      await getJson<{ ready: boolean }>(`${base}/benchmark/audio-ready?${query}`, "GET", 27_000);
+      const { ready } = await getJson<{ ready: boolean }>(`${base}/benchmark/audio-ready?${query}`, "GET", 27_000);
+      last.audio_wait_timed_out ||= !ready;
       const tail = await getJson<Observation>(observationUrl, "POST");
       last.audio.push(...tail.audio);
-    }
-    const firstFrames = new Map<string, number>();
-    for (const result of results) {
-      if (!("audio" in result)) continue;
-      for (const frame of result.audio) {
-        const key = `${frame.generation_id}:${frame.sentence_index}`;
-        if (!firstFrames.has(key)) firstFrames.set(key, frame.first_ms);
+      if (hasStalePlayback(tail.audio, cancelled, synchronization.offset)) {
+        last.old_audio_replayed = true;
+        last.ok = false;
       }
-    }
-    for (const result of results) {
-      if (!("audio" in result) || result.speech_end_ms === null
-        || result.reply_generation_id === null || result.content_sentence_index === null) continue;
-      const first = firstFrames.get(`${result.reply_generation_id}:${result.content_sentence_index}`);
-      if (first !== undefined) result.software_content_first_audio_ms = first + synchronization.offset - result.speech_end_ms;
     }
   } catch (failure) {
     const error = failure instanceof Error ? failure.message : String(failure);
@@ -406,9 +424,37 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     for (const [index, trial] of unfinished.entries()) {
       results.push({ id: trial.id, action: trial.action, anchor: trial.anchor, ok: false, error, trace: index === 0 ? trace.slice() : [] });
     }
+    const last = results.at(-1);
+    if (last && unfinished.length === 0) {
+      last.ok = false;
+      last.error = error;
+    }
   } finally {
     stopped = true;
     controller.shutdown();
+  }
+  const firstFrames = new Map<string, number>();
+  const intendedCancels = new Map<string, number>();
+  for (const result of results) {
+    if (!("audio" in result)) continue;
+    for (const frame of result.audio) {
+      const key = `${frame.generation_id}:${frame.sentence_index}`;
+      if (!firstFrames.has(key)) firstFrames.set(key, frame.first_ms);
+    }
+    if (result.intended_cancel && !intendedCancels.has(result.intended_cancel.generation)) {
+      intendedCancels.set(result.intended_cancel.generation, result.intended_cancel.at_ms);
+    }
+  }
+  for (const result of results) {
+    if (!("audio" in result) || result.content_status === "not_expected") continue;
+    const first = firstFrames.get(`${result.reply_generation_id}:${result.content_sentence_index}`);
+    const audibleAt = first === undefined ? undefined : first + synchronization.offset;
+    result.content_status = replyContent(
+      audibleAt, intendedCancels.get(result.reply_generation_id ?? ""), result.audio_wait_timed_out,
+    );
+    if (result.content_status === "played" && audibleAt !== undefined && result.speech_end_ms !== null) {
+      result.software_content_first_audio_ms = audibleAt - result.speech_end_ms;
+    } else if (result.content_status !== "interrupted") result.ok = false;
   }
   return results;
 }

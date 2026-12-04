@@ -8,6 +8,18 @@ from evaluation.turn_taking.metrics import evaluate_turn_taking
 RESPONSE_ACTIONS = {"respond", "wait_then_respond", "interrupt_then_respond"}
 
 
+def response_coverage(samples):
+    expected = [row for row in samples if row["action"] in RESPONSE_ACTIONS]
+    return {
+        "expected": len(expected),
+        "successful": sum(row["ok"] for row in expected),
+        "missing_content": sum(row.get("content_status") == "missing" for row in expected),
+        "timeouts": sum(row.get("content_status") == "timeout" or row.get("audio_wait_timed_out") is True for row in expected),
+        "intentionally_interrupted": sum(row.get("content_status") == "interrupted" for row in expected),
+        "unclassified": sum("content_status" not in row for row in expected),
+    }
+
+
 def rate(hits, trials):
     return {"hits": hits, "trials": trials, "rate": hits / trials if trials else None}
 
