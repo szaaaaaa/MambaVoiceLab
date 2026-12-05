@@ -1,75 +1,60 @@
 # VoiceAgent
 
-VoiceAgent 为 Pi Coding Agent 提供本地全双工语音交互，也提供独立的 Electron 实验工作台。你可以在 Pi 中免提对话或按键说话，在助手播报时插话，也可以在工作台查看 VAD 和判停信号、切换模型、比较识别结果和盲听合成语音。语音模型在本机运行，Agent 和语言模型由 Pi 宿主管理。使用在线模型提供商时，Pi 会按其配置发送对话内容。
+VoiceAgent 是一套面向 Pi Coding Agent 的**本地全双工语音链路与回归评测工具**。它把麦克风输入变成可提交给 Pi 的发言，再把 Pi 的流式回复变成可打断的播报。Benchmark v2.1 用同一批输入比较模型和交互策略，记录识别准确率、接话延迟、误截断、误打断和资源开销。
 
-[项目架构](#项目架构) · [Windows 快速开始](#windows-快速开始) · [在-pi-中使用语音](#在-pi-中使用语音) · [桌面实验工作台](#桌面实验工作台) · [开发与评测](#开发与评测)
+[语音链路](#语音链路) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [开发入口](#开发入口)
 
-## 项目架构
+## 语音链路
 
 ```mermaid
 flowchart LR
-    Mic["麦克风"] --> Audio["音频守护进程<br/>采集、重采样与播放队列"]
-    Audio --> Inference["Python 推理内核<br/>Silero VAD · ASR · Turn Adapter"]
-    Inference -->|"转写、轮次预测"| PiVoice["Pi /voice 扩展<br/>轮次裁决与播报控制"]
-    PiVoice -->|"确认后的用户输入"| Agent["Pi Agent<br/>语言模型与工具调用"]
-    Agent -->|"流式回复"| PiVoice
-    PiVoice -->|"分句合成、打断取消"| TTS["本地 TTS"]
-    TTS --> Audio
-    Audio --> Output["耳机或扬声器"]
-    Audio -->|"播放游标"| PiVoice
-    Inference -->|"Observer WebSocket"| Desktop["Electron 实验工作台"]
-    Desktop -->|"REST 查询、模型切换与 A/B"| Inference
+    Mic["麦克风"] --> Input["PCM 采集与预卷"]
+    Input --> VAD["VAD 人声检测"]
+    VAD --> ASR["ASR 中间与最终转写"]
+    VAD --> Turn["判停、停顿与打断"]
+    ASR --> Turn
+    Turn -->|"确认发言"| Pi["Pi Agent"]
+    Pi -->|"流式文本"| Sentence["朗读文本分句"]
+    Sentence --> TTS["本地 TTS"]
+    TTS --> Queue["播放队列与游标"]
+    Queue --> Speaker["耳机或扬声器"]
+    Queue -->|"播放进度"| Turn
+    Turn -->|"取消当前代次"| Queue
 ```
 
-1. **收音与识别。** Pi 通常以 `local_device` 模式接入，Python 音频守护进程通过 PortAudio 访问本机输入和输出设备。输入转换为 16 kHz 单声道 PCM，Silero VAD 判断人声起止，ASR 输出中间和最终转写。WebSocket 也支持 `ws_pcm`，供客户端直接传输 PCM。
-2. **判停与接话。** 推理服务结合 VAD、转写和 CausalTurnGRU 特征预测提供判停信号。Pi 扩展用 [交互层](packages/interaction)判断用户是在继续说、附和、发出停止指令，还是开启新一轮。确认后的发言交给 Pi，短附和与停播指令可在语音层处理。
-3. **流式回复与打断。** Pi 扩展将可朗读文本分句送给 TTS，音频进入播放队列。播放游标用于区分用户已经听到和还未听到的内容。确认打断时，扩展停止旧播报，并在后续对话中保留已播出的上下文。
-4. **观测与实验。** 实时语音共用 `/ws/v1/voice`。控制器提交音频和控制事件，观察者订阅遥测。桌面工作台通过 REST 查询健康状态与模型注册表、发起模型 A/B，不占用 Pi 的本机音频控制权。
-
-独立听写通过 `/v1/dictation/*` 录音或转写音频，返回文本供宿主填入输入框。实时会话通过 WebSocket 提交发言并处理助手播报。事件字段、会话标识及音频帧格式见 [实时协议](docs/live/PROTOCOL.md)。
-
-| 目录 | 职责 |
+| 阶段 | 实现与边界 |
 | --- | --- |
-| [inference/](inference) | FastAPI、音频设备、听写、ASR/TTS、轮次预测与模型注册 |
-| [packages/pi-voice/](packages/pi-voice) | Pi 扩展入口、`/voice` 命令、快捷键、宿主事件与会话生命周期 |
-| [packages/](packages) | 共享协议、音频队列、语音客户端、交互状态机、Agent 适配和指标 |
-| [apps/desktop/](apps/desktop) | Electron 主进程、IPC 桥、React 实验工作台 |
-| [training/](training) · [evaluation/](evaluation) | 离线微调与检查点注册、组件评分、系统回放和正式验收 |
-| [configs/](configs) · [models/](models) · [docs/](docs) | 运行配置、本地权重约定、设计文档与实验报告 |
+| **收音与起音** | [Python 音频守护进程](inference/audio_io.py)通过 PortAudio 访问本机设备。默认输入是 16 kHz 单声道 PCM，以 20 ms 为帧，并保留 300 ms 预卷，避免 VAD 确认起音时丢掉句首。 |
+| **识别与判停** | Silero VAD 提供人声边界，ASR 产生 partial 和 final。默认 Hybrid 结合静音时长和转写完成度决定何时结束收音，对普通发言与疑似句中停顿使用不同的等待时长。CausalTurnGRU 输出完成、抢话和附和概率，供轮次策略和遥测使用。 |
+| **接话与播报** | [Pi 扩展](packages/pi-voice)通过 `/ws/v1/voice` 接收语音事件，将确认的发言送给 Pi。Pi 的回复经文本清洗、分句、TTS 和播放队列输出。语言模型和工具调用由 Pi 宿主管理。使用在线模型提供商时，Pi 会按配置发送对话内容。 |
+| **打断与附和** | [互动状态机](packages/interaction)结合转写、轮次预测和播放状态判断是否停止播报。纯停止指令可在本地处理，附和可继续播报。确认打断后取消旧代次，并根据播放游标区分已播和未播的内容。 |
+
+Pi 通常使用 `local_device`，由 Python 后端接管收音和播报。客户端也可以使用 `ws_pcm` 直接传输音频帧。`observer` 角色可订阅遥测。独立听写通过 `/v1/dictation/*` 返回转写文本，供宿主填入输入框。协议和服务入口见 [实时通信协议](docs/live/PROTOCOL.md)与 [FastAPI 实现](inference/server.py)。
 
 ## Windows 快速开始
 
-### 1. 安装依赖
+### 准备环境和模型
 
-准备 Git、Python 3.11、Node.js 22 或更新版本、麦克风和播放设备。使用 Pi 语音时，先安装 Pi CLI，并在宿主里配置可用的语言模型。Pi 的安装与配置见 [官方快速入门](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/quickstart.md)。
+准备 Git、Python 3.11、Node.js 22 或更新版本和音频设备。要和 Pi 对话，还需安装 Pi CLI 并配置语言模型。Pi 的安装和模型配置见 [Pi 快速入门](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/quickstart.md)。
 
-以下命令在 PowerShell 中运行。已有仓库时，从仓库根目录执行创建环境及安装命令。
+下面以 **Whisper base + CPU MeloTTS** 启动。已有仓库时，从创建虚拟环境开始执行。模型下载完成后，语音服务从本地 `models/` 读取权重。
 
 ```powershell
 git clone --branch development https://github.com/szaaaaaa/VoiceAgent.git
 Set-Location VoiceAgent
 py -3.11 -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
-& $py -m pip install -e ".[inference]" onnxruntime sherpa-onnx
+& $py -m pip install -e ".[inference,eval]" onnxruntime sherpa-onnx
 npm ci
-```
-
-使用 NVIDIA GPU 时，按驱动和显卡选择 CUDA 版 PyTorch，再用 `& $py -c "import torch; print(torch.cuda.is_available())"` 检查。Windows 本机推理与 WSL2／云端训练的依赖组合见 [技术栈与性能预算](docs/live/TECH_STACK.md)。
-
-### 2. 准备语音模型
-
-下面准备 Whisper base 和 CPU 版 MeloTTS。首次下载需要网络，运行时从项目的 `models/` 读取权重。
-
-```powershell
 & $py -m scripts.download_asr_model --repo-id openai/whisper-base
 & .\.venv\Scripts\hf.exe download csukuangfj/vits-melo-tts-zh_en --local-dir models/tts/onnx/vits-melo-tts-zh_en
 ```
 
-[MeloTTS 模型页](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/tree/main)列出了所需文件。默认目录应有 `model.onnx`、`tokens.txt` 和 `lexicon.txt`。训练好的判停权重可放到 `models/turn_adapter/causal_gru_best.pt`。全新克隆不附带该权重，`/health` 里如果显示未训练的适配器，应按 [开发与微调实验指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)准备检查点后再做判停对比。
+MeloTTS 目录应包含 `model.onnx`、`tokens.txt` 和 `lexicon.txt`。CausalTurnGRU 默认检查点路径是 `models/turn_adapter/causal_gru_best.pt`，Git 仓库不附带训练权重。比较判停策略前，先准备对应的权重，并在 `/health` 核对适配器版本。GPU 环境、模型目录和训练方式见 [技术栈](docs/live/TECH_STACK.md)、[模型说明](models/README.md)和 [训练指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)。
 
-### 3. 启动并检查后端
+### 启动后端并连接 Pi
 
-在第一个终端运行以下命令，显式选择刚准备的模型。保持终端运行。
+在仓库根目录的第一个终端启动本地服务并保持运行。
 
 ```powershell
 $env:VOICE_AGENT_LOAD_HEAVY_MODELS = "1"
@@ -78,96 +63,101 @@ $env:VOICE_AGENT_DEFAULT_TTS_ENGINE = "melo"
 & .\.venv\Scripts\python.exe -m uvicorn inference.server:app --host 127.0.0.1 --port 8765
 ```
 
-在另一个终端检查模型和设备。
+在第二个终端检查实际加载的语音模型与设备，再安装并启用 Pi 扩展。
 
 ```powershell
-$health = Invoke-RestMethod http://127.0.0.1:8765/health
-$health.models | ConvertTo-Json -Depth 5
+(Invoke-RestMethod http://127.0.0.1:8765/health).models | ConvertTo-Json -Depth 5
 Invoke-RestMethod http://127.0.0.1:8765/v1/devices
-```
-
-检查 ASR 是否已实际加载、TTS 后端是否为 Melo，以及系统是否能列出麦克风和扬声器。`/health` 还提供模型预热、显存和播放回调状态。端口占用时，统一修改服务启动参数和客户端的 `VOICE_AGENT_WS_PORT`。
-
-## 在 Pi 中使用语音
-
-从仓库根目录将工作区中的扩展安装到 Pi。`pi --voice` 启动后立即进入免提模式。若希望手动开启，可以先运行 `pi`，再输入 `/voice on`。
-
-```powershell
 pi install (Resolve-Path .\packages\pi-voice).Path
 pi --voice
 ```
 
-| 命令 | 行为 |
+| Pi 命令 | 用途 |
 | --- | --- |
-| `/voice status` | 查看连接、交互模式和播放配置 |
-| `/voice on` 或 `/voice handsfree` | 开启免提监听 |
-| `/voice ptt` | 切到按键说话，按一次 `Alt+V` 开始，再按一次结束 |
-| `/voice playback headphones` | 耳机模式，旁路外放的麦克风衰减和文本回声过滤 |
-| `/voice playback speakers` | 外放模式，保留回声保护，也是初始模式 |
-| `/voice asr whisper_base` | 切换识别引擎。另支持 `whisper_turbo`、`sensevoice` 和 `qwen3_asr` |
-| `/voice engine melo` 或 `/voice engine qwen3` | 切换语音合成引擎 |
-| `/voice speaker <名称>` | 选择当前 TTS 引擎支持的音色 |
+| `/voice status` | 检查连接、语音模式、TTS 和播放配置 |
+| `/voice on` 或 `/voice handsfree` | 开启免提全双工语音 |
+| `/voice ptt` | 进入按键说话，按 `Alt+V` 开始或结束本次发言 |
+| `/voice playback headphones` 或 `/voice playback speakers` | 选择耳机或外放。外放保留麦克风回声保护，耳机模式旁路外放衰减和文本回声过滤 |
+| `/voice asr <引擎>` | 切换 `whisper_base`、`whisper_turbo`、`sensevoice` 或 `qwen3_asr` |
+| `/voice engine melo` 或 `/voice engine qwen3` | 切换已准备的 TTS 引擎 |
 | `/voice off` | 关闭语音模式 |
 
-对话时先说一句短指令，确认转写送入 Pi、回复能正常播出。戴耳机后切到耳机模式，再在播报中说「停下」或提出下一条指令，检查播报与对话是否正确衔接。
+第一次使用时，先说一句短指令，确认文本被 Pi 接收并完成播报，再在播报中说「停下」检查打断。切换模型后用 `/health` 确认实际加载的后端。
 
-回到仓库根目录，先用 `$py = ".\.venv\Scripts\python.exe"` 设置当前终端的 Python 路径。用 `& $py -m scripts.download_asr_model --all-compare` 可准备 Whisper Turbo、SenseVoice 和 Qwen3-ASR 权重，使用 Qwen3-ASR 时另装 `qwen-asr`。
+## Benchmark v2.1
 
-如需使用 Qwen3-TTS，在配置好 CUDA 的环境中安装推理依赖并下载权重，再用 `/voice engine qwen3` 切换。
+Benchmark 围绕两个问题组织。组件 A/B 看模型是否改善准确率、速度或音质，系统 A/B 看收益经过收音、判停和播报后是否仍然成立。对比时固定语料、设备和无关配置，只切换被测因素。每次运行使用新的输出目录，保留逐样本结果、运行配置和 `comparison.json`。
+
+| 评测范围 | 主要指标 |
+| --- | --- |
+| **ASR** | 中文 CER、英文 WER、中英混合错误率 MER、技术词召回与误报、整句解码 P95、实时率 RTF |
+| **TTS** | 首个音频块延迟、RTF、回环转写错误率。音质和自然度另做真人盲听 |
+| **轮次与交互** | EOT F1 和 Recall、判停延迟、句中误截断、打断成功率、误打断与附和误停播 |
+| **端到端与资源** | 尾音到软件首音或内容首音的 P50/P95、用户起音到软件停声、回复覆盖率、峰值显存 |
+
+### 复跑同条件对照
+
+以下命令在仓库根目录执行。先下载 Whisper Turbo，默认的系统回放使用已准备的 MeloTTS。系统回放自行启动后端和 Pi 控制器，用固定文本生成回复，便于对照语音链路。可加 `--limit 3` 先冒烟，完整默认集有 15 条合成用例。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py -m scripts.download_asr_model --repo-id openai/whisper-large-v3-turbo
+& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out outputs/benchmark-system-ab
+```
+
+组件 ASR 对照使用 ASCEND 混说回归集。按 [Benchmark 实施手册](docs/live/VoiceAgent_Benchmark_v2.md#131-开发版入口)下载固定版本的验证分片，保存为 `outputs/ascend-validation.parquet`，再生成语料清单。
+
+```powershell
+& $py -m pip install pyarrow
+& $py -m evaluation.asr.build_ascend_corpus --parquet outputs/ascend-validation.parquet
+```
+
+如需测试 SenseVoice 或 Qwen3-ASR，可用 `& $py -m scripts.download_asr_model --all-compare` 下载权重，Qwen3-ASR 另需 `qwen-asr`。
+
+TTS 示例使用 Whisper Turbo 做回环转写。先配置兼容的 CUDA 版 PyTorch，再准备 Qwen3-TTS。
 
 ```powershell
 & $py -m pip install qwen-tts
 & .\.venv\Scripts\hf.exe download Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --cache-dir models/hf_cache/hub
 ```
 
-依赖组合和目录约定见 [技术栈](docs/live/TECH_STACK.md)和 [模型目录说明](models/README.md)。
-
-## 桌面实验工作台
-
 ```powershell
-npm run desktop
+& $py -m evaluation.runner --mode component --suite asr --baseline whisper_base --candidate whisper_turbo --corpus outputs/ascend-zh-mixed-v1 --out outputs/benchmark-asr-ab
+& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out outputs/benchmark-tts-ab
 ```
 
-该命令先构建界面，再打开 Electron 工作台。工作台会复用已启动的健康后端，或启动本机服务。若要让桌面启动器启动并加载真实模型，使用 `npm run desktop:gpu`。首次运行真实模型前，先准备上述权重和依赖。要查看正在进行的语音会话，在工作台保持「Observer 旁路观测 Pi」，然后在 Pi 里开启 `/voice on`。要用自己的麦克风或 WAV 做对照，切到「Sandbox 独立实验」。
+评估代码改动时，分别在改前和改后的代码上用同一模型配置生成系统 `report.json`，然后配对比较。
 
-- **实时信号。** 查看麦克风、播放、VAD 和轮次概率，定位起音、句中停顿和误打断。
-- **模型热切换。** 查看注册表、已加载检查点和资源状态，切换 ASR、TTS 或轮次策略。
-- **A/B 对照。** 用同一条录音比较 ASR 转写，用同一段文字合成多个 TTS 候选并盲听。
-- **实验回放。** 查看实验记录并回放失败录音，复现具体问题。
+```powershell
+& $py -m evaluation.runner --mode compare --suite core --baseline outputs/before/report.json --candidate outputs/after/report.json --out outputs/benchmark-code-ab
+```
 
-需要手动启动后端时，先完成快速开始的后端步骤，再运行 `npm run desktop` 即可。前端开发使用 `npm run gui`，Vite 监听 `127.0.0.1:5173`。
+### 如何判断结果
 
-## 开发与评测
+- **先看行为和覆盖率。** 一起检查通过数、缺失回复、误截断和误停播，再看共同通过用例的首音和停声分布。
+- **分开报告软件和设备延迟。** 默认工程回归用能量代理尾点与软件播放队列。正式验收使用独立留出的语音和预先冻结的门槛，人工复核语音尾点，并用设备回环测量实际首音和停声。
+- **保留取舍。** 已归档的 430 段 ASR 对照中，Qwen3-ASR 的 WenetSpeech CER 为 **4.79%**，SenseVoice 为 **7.60%**。同一报告的整句 P95 则分别是 **927 ms** 和 **218 ms**。实时接话延迟另用系统回放验证。[公开语料报告](docs/experiments/2026-12-02-public-asr-benchmark.md)
 
-### 基础检查
+[Benchmark v2.1 手册](docs/live/VoiceAgent_Benchmark_v2.md)收录了语料构建、回放标注、配对区间、留出验收和真机回环。实时输入与耳机模式的模块回归可参照 [B12/B13 评测报告](docs/experiments/2026-12-01-b12-b13-realtime-input.md)。
+
+## 开发入口
+
+| 目录 | 用途 |
+| --- | --- |
+| [inference/](inference) | FastAPI、音频 I/O、ASR、TTS、听写和轮次预测 |
+| [packages/pi-voice/](packages/pi-voice) · [packages/interaction/](packages/interaction) | Pi 扩展、轮次状态机、打断和播放游标 |
+| [packages/protocol/](packages/protocol) · [packages/speech/](packages/speech) | WebSocket 协议、语音客户端和播报分句 |
+| [evaluation/](evaluation) · [training/](training) | 评测脚本、语料处理、训练与检查点注册 |
+| [configs/default.yaml](configs/default.yaml) · [AGENTS.md](AGENTS.md) | 默认运行参数、模块评测入口和提交前验证要求 |
 
 ```powershell
 $py = ".\.venv\Scripts\python.exe"
-& $py -m pip install -e ".[inference,dev,eval]" onnxruntime sherpa-onnx
+& $py -m pip install -e ".[inference,dev,eval]"
 & $py -m pytest -q
 npm test
 npm run typecheck
 ```
 
-在 Windows 上，TypeScript 的本地 WebSocket 集成测试从 `.venv\Scripts\python.exe` 启动后端。训练脚本见 [开发与微调实验指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)，模型与指标的提交要求见 [AGENTS.md](AGENTS.md)。
+需要可视化旁路观测或手动听测时，可用 `npm run desktop` 打开 [Electron 工作台](apps/desktop)。桌面入口与模块设计见 [文档索引](docs/README.md)。
 
-### Benchmark v2.1
-
-```powershell
-& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out outputs/benchmark-system-ab
-& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out outputs/benchmark-tts-ab
-```
-
-系统回放需要本地 Whisper base、Whisper Turbo 和 Melo。TTS 组件对照还需要 Qwen3-TTS 权重，默认用 Whisper Turbo 做回环识别。ASR 组件对照使用 `--mode component --suite asr`，并用 `--corpus` 指定已准备的语料目录。语料构建、配对报告、留出验收和真机录音见 [Benchmark v2.1 实施手册](docs/live/VoiceAgent_Benchmark_v2.md#13-实施顺序与验收)。
-
-改动前后固定输入、设备和无关配置，记录逐样本结果及差值。工程回归使用能量代理尾点与软件播放队列。发布验收使用人工复核的尾点和相应设备回环，分别报告扬声器或耳机的实际首音与停声时延。
-
-## 延伸阅读
-
-- [产品需求与交互场景](docs/live/VoiceAgent_PRD.md) · [模块接口](docs/live/MODULES.md) · [文档索引](docs/README.md)
-- [公开 ASR 对照](docs/experiments/2026-12-02-public-asr-benchmark.md) · [RTX 5070 实测](docs/experiments/rtx5070_real_models_benchmark.md) · [问题记录](docs/live/bugs.md)
-- [历史版本归档](docs/archive/README.md)
-
-## 许可证
-
-项目源码采用 [MIT License](LICENSE)。第三方模型、Pi 宿主及数据集遵循各自的许可证。
+项目源码采用 [MIT License](LICENSE)。第三方模型、Pi 宿主及数据集遵循各自许可证。
