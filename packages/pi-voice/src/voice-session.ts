@@ -62,6 +62,8 @@ export interface PiVoiceControllerOptions {
   sessionId?: string;
   autoSpawnBackend?: boolean;
   turnStrategy?: TurnStrategy;
+  inputDevice?: number;
+  outputDevice?: number;
   bargeIn?: "partial" | "final";
   asrEngine?: VoiceAsrEngine;
   ttsEngine?: VoiceTtsEngine;
@@ -119,7 +121,7 @@ export class PiVoiceSessionController {
   private asrEngine?: VoiceAsrEngine;
   private ttsEngine?: VoiceTtsEngine;
   private bargeIn: "partial" | "final";
-  private playbackProfile: PlaybackProfile;
+  private playbackProfile?: PlaybackProfile;
   private speakerProfile: string;
   private voiceApproveTools: boolean;
 
@@ -143,6 +145,9 @@ export class PiVoiceSessionController {
   private latencyTraceId?: string;
   private latencyTextMarked = false;
 
+  private readonly inputDevice?: number;
+  private readonly outputDevice?: number;
+
   constructor(pi: PiExtensionAPI, options: PiVoiceControllerOptions = {}) {
     this.pi = pi;
     const host = process.env.VOICE_AGENT_WS_HOST || "127.0.0.1";
@@ -155,13 +160,15 @@ export class PiVoiceSessionController {
     this.asrEngine = options.asrEngine;
     this.ttsEngine = options.ttsEngine;
     this.bargeIn = options.bargeIn ?? "partial";
-    this.playbackProfile = options.playbackProfile ?? "speakers";
+    this.playbackProfile = options.playbackProfile;
     this.speakerProfile = options.speakerProfile ?? "default";
     this.voiceApproveTools = options.voiceApproveTools ?? false;
 
     const sessionId = options.sessionId ?? `pi_voice_${Date.now().toString(36)}`;
     this.tracker = new GenerationTracker(sessionId);
     this.sentenceBuffer = new SentenceBuffer({ firstClauseMinChars: 6, sentenceMinChars: 22 });
+    this.inputDevice = options.inputDevice;
+    this.outputDevice = options.outputDevice;
     this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid" });
     this.history = new PlaybackAwareHistory();
     this.metrics = new MetricsCollector();
@@ -194,7 +201,7 @@ export class PiVoiceSessionController {
       mode: this.mode,
       asrEngine: this.asrEngine ?? "auto",
       ttsEngine: this.ttsEngine ?? "auto",
-      playbackProfile: this.playbackProfile,
+      playbackProfile: this.playbackProfile ?? "auto",
       speakerProfile: this.speakerProfile,
       turnStrategy: this.turnManager.getStrategy(),
       voiceApproveTools: this.voiceApproveTools,
@@ -621,7 +628,7 @@ export class PiVoiceSessionController {
     );
   }
 
-  private cancelActiveSpeech(reason: string): number {
+  private cancelActiveSpeech(reason: string, bargeInTraceId?: string): number {
     this.markLatency("cancelled");
     this.latencyTraceId = undefined;
     const heardChars = this.playbackCharIndex;
@@ -640,6 +647,7 @@ export class PiVoiceSessionController {
           generation_tag: cancelled.generationTag,
           reason,
           audible_cursor_chars: heardChars,
+          ...(bargeInTraceId ? { barge_in_trace_id: bargeInTraceId } : {}),
         },
       );
     }
@@ -769,7 +777,7 @@ export class PiVoiceSessionController {
           this.refreshStatus();
           return;
         }
-        this.triggerBargeInInterrupt(decision.reason);
+        this.triggerBargeInInterrupt(decision.reason, p.trace_id);
         if (pureStop) {
           if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.finishLocalStop();
@@ -817,10 +825,10 @@ export class PiVoiceSessionController {
     return heard.length > 0 && norm(reference).includes(heard);
   }
 
-  private triggerBargeInInterrupt(reason: string): void {
+  private triggerBargeInInterrupt(reason: string, traceId?: string): void {
     const prevTurnId = this.activeGeneration?.turnId;
     this.speechMutedForReply = true;
-    const heardChars = this.cancelActiveSpeech(reason);
+    const heardChars = this.cancelActiveSpeech(reason, traceId);
     if (prevTurnId) {
       this.history.markInterrupted(prevTurnId, heardChars);
       this.pendingInterruption = this.history.getTurnSyncSnapshot(prevTurnId) ?? null;
@@ -888,8 +896,9 @@ export class PiVoiceSessionController {
         sample_rate: 16000,
         role: "controller",
         audio_mode: "local_device",
+        output_device: this.outputDevice,
         latency_trace_version: 1,
-        playback_profile: this.playbackProfile,
+        ...(this.playbackProfile && { playback_profile: this.playbackProfile }),
         turn_strategy: this.turnManager.getStrategy(),
         ...(this.asrEngine === undefined ? {} : { asr_engine: this.asrEngine }),
         ...(this.ttsEngine === undefined ? {} : { tts_engine: this.ttsEngine }),
@@ -904,7 +913,7 @@ export class PiVoiceSessionController {
     this.transport.sendEvent(
       "audio.control",
       { sessionId: this.tracker.ids.sessionId, turnId: this.tracker.ids.turnId },
-      { action, ...(duckGain !== undefined ? { duck_gain: duckGain } : {}) },
+      { action, input_device: this.inputDevice, ...(duckGain !== undefined ? { duck_gain: duckGain } : {}) },
     );
   }
 

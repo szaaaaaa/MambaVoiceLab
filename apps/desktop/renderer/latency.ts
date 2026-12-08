@@ -3,6 +3,7 @@ import { computePercentiles } from "@voice-agent/metrics";
 const stages = [
   "speech_end", "endpoint", "asr_final", "asr_received", "submitted", "llm_text", "tool",
   "tts_sent", "tts_queued", "tts_started", "tts_chunk", "audio_out", "finished", "ignored", "cancelled", "error",
+  "barge_start", "barge_stop",
 ] as const;
 
 type Stage = (typeof stages)[number];
@@ -17,6 +18,7 @@ export interface LatencyMark {
   tts?: string;
   introOnly?: boolean;
   code?: string;
+  generationId?: string;
   piTraceVersion?: number;
 }
 
@@ -32,6 +34,16 @@ export const columns = [
   ["首音", "尾音估算到首个设备输出"],
   ["内容首音", "尾音估算到首个非已知开场语的设备输出"],
 ] as const;
+
+export type RecordingKind = "latency" | "interruption";
+
+export function recordingMarks(marks: LatencyMark[], kind: RecordingKind): LatencyMark[] {
+  const isBargeMark = (mark: LatencyMark) => mark.stage === "barge_start" || mark.stage === "barge_stop";
+  if (kind === "latency") return marks.filter((mark) => !isBargeMark(mark));
+  const ids = new Set(marks.filter(isBargeMark).map((mark) => mark.traceId));
+  return marks.filter((mark) => ids.has(mark.traceId) &&
+    (isBargeMark(mark) || ["speech_end", "asr_final", "submitted", "ignored", "error"].includes(mark.stage)));
+}
 
 export function parseLatencyMark(value: unknown): LatencyMark | undefined {
   if (typeof value !== "object" || value === null) return;
@@ -49,6 +61,7 @@ export function parseLatencyMark(value: unknown): LatencyMark | undefined {
     ...(typeof v.tts === "string" ? { tts: v.tts } : {}),
     ...(typeof v.introOnly === "boolean" ? { introOnly: v.introOnly } : {}),
     ...(typeof v.code === "string" ? { code: v.code } : {}),
+    ...(typeof v.generationId === "string" ? { generationId: v.generationId } : {}),
     ...(v.piTraceVersion === 0 || v.piTraceVersion === 1 ? { piTraceVersion: v.piTraceVersion } : {}),
   };
 }
@@ -84,6 +97,8 @@ export function latencyRows(marks: LatencyMark[]) {
     const synthesis = focus === undefined ? undefined : at("tts_started", focus);
     const chunk = focus === undefined ? undefined : at("tts_chunk", focus);
     const failure = events.find((e) => e.stage === "error")?.code;
+    const bargeStart = at("barge_start");
+    const bargeStop = events.find((e) => e.stage === "barge_stop");
     return {
       id,
       asr: events.find((e) => e.asr)?.asr,
@@ -96,6 +111,14 @@ export function latencyRows(marks: LatencyMark[]) {
       ignored: at("ignored") !== undefined,
       failure,
       cancelled: cancelAt !== undefined,
+      interruption: bargeStart !== undefined || bargeStop ? {
+        stopMs: interval(bargeStart, bargeStop?.atMs),
+        trigger: bargeStop?.code,
+        generationId: bargeStop?.generationId,
+        status: bargeStop
+          ? commit !== undefined ? "停播后已提交" : at("ignored") !== undefined ? "停播后未提交" : "已停播"
+          : "检测到重叠",
+      } : undefined,
       phases: [
         interval(start, endpoint), interval(endpoint, final), interval(final, commit), interval(commit, text),
         interval(text, sent), interval(sent, synthesis), interval(synthesis, chunk),

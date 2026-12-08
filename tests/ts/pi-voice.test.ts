@@ -154,6 +154,8 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     await host.commands.get("voice")!.handler("on", host.ctx);
     expect(transport.isConnected()).toBe(true);
     expect(ctrl.isEnabled()).toBe(true);
+    expect(transport.sent.find((e) => e.type === "session.init")?.payload)
+      .not.toHaveProperty("playback_profile");
     expect(
       transport.sent.some(
         (e) =>

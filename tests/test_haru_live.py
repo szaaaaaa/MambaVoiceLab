@@ -12,7 +12,7 @@ def test_selected_microphone_feeds_haru(monkeypatch, tmp_path):
         def __init__(self, **settings):
             assert settings["input_sample_rate"] == 48000
 
-        def ensure_output_stream(self):
+        def ensure_output_stream(self, *, output_device=None):
             return True
 
         def start_capture(self, capture, *, input_device):

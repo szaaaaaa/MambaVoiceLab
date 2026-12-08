@@ -30,6 +30,7 @@ class ASRStepOutput:
     compute_time_ms: float
     feature_source: FeatureSource = "asr_encoder"
     partial_stability: float | None = None  # None means no fresh hypothesis on this step.
+    decoded: bool = False
 
 
 class StreamingASRBackend(Protocol):

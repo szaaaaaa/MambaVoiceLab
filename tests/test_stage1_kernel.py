@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,6 +40,27 @@ def test_voice_settings_validate_before_applying(monkeypatch: pytest.MonkeyPatch
         assert response.status_code == 200
         assert response.json() == {**initial, **patch}
         assert client.get("/health").json()["voice_settings"] == response.json()
+
+
+def test_webrtc_settings_toggle_capture_effects_independently(monkeypatch: pytest.MonkeyPatch) -> None:
+    import inference.audio_io as audio_io
+
+    processors = []
+    monkeypatch.setattr(audio_io, "find_spec", lambda _name: True)
+    monkeypatch.setitem(sys.modules, "pywebrtc_audio", SimpleNamespace(
+        AudioProcessor=lambda **settings: processors.append(settings),
+    ))
+    with TestClient(create_app(audio_daemon=LocalAudioDaemon(headless=True))) as client:
+        initial = client.patch("/v1/voice/settings", json={"audio_frontend": "webrtc"}).json()
+        assert initial["noise_suppression"] and initial["auto_gain_control"]
+        updated = client.patch("/v1/voice/settings", json={"noise_suppression": False}).json()
+        assert not updated["noise_suppression"] and updated["auto_gain_control"]
+        updated = client.patch("/v1/voice/settings", json={"auto_gain_control": False}).json()
+        assert not updated["noise_suppression"] and not updated["auto_gain_control"]
+    assert [(p["noise_suppression"], p["auto_gain_control"]) for p in processors] == [
+        (True, True), (True, True), (False, True), (False, True), (False, False), (False, False),
+    ]
+    assert [p.get("echo_cancellation", False) for p in processors] == [True, False] * 3
 
 
 def test_cosyvoice_cache_mask_keeps_prior_tokens_visible() -> None:

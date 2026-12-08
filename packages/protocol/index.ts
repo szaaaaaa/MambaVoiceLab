@@ -207,6 +207,7 @@ export interface EventPayloadMap {
     generation_tag: number;
     reason: string;
     audible_cursor_chars: number;
+    barge_in_trace_id?: string;
   };
   "telemetry.gpu": {
     device: string;

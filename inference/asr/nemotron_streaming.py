@@ -825,6 +825,7 @@ class NemotronStreamingASR:
             compute_time_ms=elapsed_ms,
             feature_source=active_source,
             partial_stability=stability,
+            decoded=decoded,
         )
 
     def finalize_utterance(self, session_id: str) -> ASRStepOutput:

@@ -172,13 +172,13 @@ function registerIpc() {
     heavyModelsEnabled,
   }));
 
-  ipcMain.handle("desktop:export-logs", async (_ev, jsonlContent) => {
+  ipcMain.handle("desktop:export-logs", async (_ev, jsonlContent, kind) => {
     if (!mainWin) return { saved: false };
     const logsDir = path.join(ROOT_DIR, "outputs");
     await fs.promises.mkdir(logsDir, { recursive: true });
     const res = await dialog.showSaveDialog(mainWin, {
       title: "导出语音延迟日志",
-      defaultPath: path.join(logsDir, `voiceagent-latency-${Date.now()}.jsonl`),
+      defaultPath: path.join(logsDir, `voiceagent-${kind === "interruption" ? "interruption" : "latency"}-${Date.now()}.jsonl`),
       filters: [{ name: "JSON Lines", extensions: ["jsonl"] }],
     });
     if (res.canceled || !res.filePath) return { saved: false };
@@ -190,6 +190,11 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  session.defaultSession.on("will-download", (_event, item) => {
+    if (item.getURL().startsWith(`${BASE_URL}/v1/interruption-recordings/`)) {
+      item.setSaveDialogOptions({ defaultPath: item.getFilename() });
+    }
+  });
 
   registerIpc();
   await session.defaultSession.clearCache();
@@ -205,7 +210,28 @@ app.on("will-quit", () => {
   stopBackend();
 });
 
+let closingAfterSave = false;
+app.on("before-quit", (event) => {
+  if (!backendProc || closingAfterSave) return;
+  event.preventDefault();
+  closingAfterSave = true;
+  void (async () => {
+    try {
+      const base = `${BASE_URL}/v1/interruption-recordings`;
+      const response = await fetch(base, { signal: AbortSignal.timeout(3000) });
+      if (response.ok) {
+        const active = (await response.json()).find((item) => item.state === "recording");
+        if (active) await fetch(`${base}/${active.session_id}/stop`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+          signal: AbortSignal.timeout(15000),
+        });
+      }
+    } finally {
+      app.quit();
+    }
+  })().catch(() => {});
+});
+
 app.on("window-all-closed", () => {
-  stopBackend();
   if (process.platform !== "darwin") app.quit();
 });

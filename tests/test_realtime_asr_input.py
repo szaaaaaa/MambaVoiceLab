@@ -324,9 +324,9 @@ def test_output_health_counts_device_callbacks_only(monkeypatch: pytest.MonkeyPa
     assert observed == {"headless": True, "callbacks": 0, "active_callbacks": 0, "underflows": 0}
 
 
-@pytest.mark.parametrize("pi_version", [0, 1])
+@pytest.mark.parametrize(("pi_version", "barge"), [(0, None), (1, None), (1, "partial"), (1, "final")])
 def test_latency_socket_records_local_turn_and_nonzero_device_output(
-    monkeypatch: pytest.MonkeyPatch, pi_version: int,
+    monkeypatch: pytest.MonkeyPatch, pi_version: int, barge: str | None,
 ) -> None:
     runtime = InferenceRuntimeManager()
     monkeypatch.setattr(runtime.asr, "_hf_asr_model", object())
@@ -339,17 +339,31 @@ def test_latency_socket_records_local_turn_and_nonzero_device_output(
         client.websocket_connect("/ws/v1/latency") as trace,
         client.websocket_connect("/ws/v1/voice") as voice,
     ):
-        assert client.get("/health").json()["latency_trace_version"] == 2
+        health = client.get("/health").json()
+        assert health["latency_trace_version"] == 2
+        assert health["interruption_trace_version"] == 1
         assert trace.receive_json() == {"kind": "ready"}
         voice.send_json(make_event("session.init", "trace-test", {
             "audio_mode": "local_device",
             **({"latency_trace_version": pi_version} if pi_version else {}),
         }).model_dump())
+        voice.receive_json()  # Session initialization owns the playback device.
+        if barge:
+            daemon.enqueue_tts_pcm24k(
+                np.full(24000, 1000, dtype=np.int16), turn_id="old", generation_id="old-reply",
+                generation_tag=2, char_start=0, char_end=10,
+            )
         for index in range(90):
             voice.send_bytes(encode_audio_frame(
                 stream_kind=StreamKind.MIC_INPUT, seq=index, pts_ms=(index + 1) * 20,
                 sample_rate=16000, generation_tag=0, pcm16=np.full(320, 1000 if index < 16 else 0, dtype=np.int16),
             ))
+            if barge == "partial" and index == 15:
+                while voice.receive_json()["type"] != "asr.partial":
+                    pass
+                voice.send_json(make_event("generation.cancel", "trace-test", {
+                    "generation_tag": 2, "reason": "partial_interrupt_cue",
+                }, generation_id="old-reply").model_dump())
         while (event := voice.receive_json())["type"] != "asr.final":
             pass
         trace_id = event["event_id"]
@@ -360,6 +374,18 @@ def test_latency_socket_records_local_turn_and_nonzero_device_output(
         assert event["payload"].get("trace_id") == (trace_id if pi_version else None)
         if not pi_version:
             return
+        if barge:
+            if barge == "final":
+                voice.send_json(make_event("generation.cancel", "trace-test", {
+                    "generation_tag": 2, "reason": "final decision", "barge_in_trace_id": trace_id,
+                }, generation_id="old-reply").model_dump())
+            onset, stop = [trace.receive_json() for _ in range(2)]
+            assert onset["stage"] == "barge_start"
+            assert stop["stage"] == "barge_stop" and stop["code"] == barge
+            assert onset["traceId"] == stop["traceId"] == trace_id
+            assert stop["generationId"] == "old-reply"
+            assert daemon.current_cursor().mode == "idle"
+            assert "text" not in stop
         voice.send_json(make_event("latency.mark", "trace-test", {
             "trace_id": trace_id, "stage": "submitted",
         }).model_dump())
@@ -374,16 +400,17 @@ def test_latency_socket_records_local_turn_and_nonzero_device_output(
         assert trace.receive_json() == {"traceId": trace_id, "stage": "audio_out", "atMs": 1001.0, "segment": 0}
 
 
-def test_local_playback_profile_and_config_control_energy_gate() -> None:
+def test_local_playback_profile_and_config_control_energy_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = InferenceRuntimeManager()
     runtime.config.setdefault("audio", {})["aec_enabled"] = False
     assert not create_app(runtime).state.audio_daemon.aec_active
 
     daemon = LocalAudioDaemon(headless=True)
     with TestClient(create_app(runtime, audio_daemon=daemon)).websocket_connect("/ws/v1/voice") as ws:
-        def set_profile(profile: str) -> None:
+        def set_profile(profile: str | None, output_device: int | None = None) -> None:
             ws.send_json(make_event("session.init", "local", {
                 "sample_rate": 16000, "audio_mode": "local_device", "playback_profile": profile,
+                "output_device": output_device,
             }).model_dump())
             # A same-socket request lets the profile update complete before checking the callback gate.
             ws.send_json(make_event("model.switch", "local", {"target": "sentinel"}).model_dump())
@@ -400,4 +427,22 @@ def test_local_playback_profile_and_config_control_energy_gate() -> None:
         np.testing.assert_array_equal(daemon._apply_aec_attenuation(weak), weak)
         set_profile("speakers")
         np.testing.assert_allclose(daemon._apply_aec_attenuation(weak), weak * 0.08)
+        monkeypatch.setattr(daemon, "headless", False)
+        monkeypatch.setattr(sd, "query_devices", lambda device, kind: {
+            "name": {
+                None: "耳机 (Realtek(R) Audio)",
+                25: "Headphones (Realtek(R) Audio)",
+                30: "Speakers (Realtek(R) Audio)",
+            }[device],
+        })
+        set_profile(None)
+        np.testing.assert_array_equal(daemon._apply_aec_attenuation(weak), weak)
+        set_profile("speakers")
+        np.testing.assert_allclose(daemon._apply_aec_attenuation(weak), weak * 0.08)
+        set_profile(None, output_device=25)
+        np.testing.assert_array_equal(daemon._apply_aec_attenuation(weak), weak)
+        set_profile(None, output_device=30)
+        np.testing.assert_allclose(daemon._apply_aec_attenuation(weak), weak * 0.08)
+        set_profile("headphones", output_device=30)
+        np.testing.assert_array_equal(daemon._apply_aec_attenuation(weak), weak)
     assert daemon.aec_active

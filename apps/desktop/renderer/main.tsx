@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { columns, latencyRows, latencyRowStatus, latencySummaries, parseLatencyMark, type LatencyMark } from "./latency";
+import { InterruptionRecordings } from "./interruption-recordings";
+import { columns, latencyRows, latencyRowStatus, latencySummaries, parseLatencyMark, recordingMarks, type LatencyMark, type RecordingKind } from "./latency";
 import "./latency.css";
 
 declare global {
@@ -9,7 +10,7 @@ declare global {
     voiceAgentDesktop?: {
       isElectron: boolean;
       getBackendConfig(): Promise<{ apiBase: string }>;
-      exportLogs(jsonl: string): Promise<{ saved: boolean; path?: string }>;
+      exportLogs(jsonl: string, kind: RecordingKind): Promise<{ saved: boolean; path?: string }>;
     };
   }
 }
@@ -26,7 +27,10 @@ function Recorder() {
   const [notice, setNotice] = useState("");
   const [dropped, setDropped] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [kind, setKind] = useState<RecordingKind>("latency");
   const rows = useMemo(() => latencyRows(marks), [marks]);
+  const isInterruption = kind === "interruption";
+  const rowCount = rows.length;
   const active = state === "connecting" || state === "recording";
 
   useEffect(() => () => {
@@ -105,10 +109,10 @@ function Recorder() {
     setSaving(true);
     setNotice("");
     try {
-      const jsonl = [{ kind: "capture", version: 1, startedAt: begunAt.current, dropped },
-        ...marks].map((row) => JSON.stringify(row)).join("\n") + "\n";
+      const jsonl = [{ kind: "capture", version: 1, recording: "latency", startedAt: begunAt.current, dropped },
+        ...recordingMarks(marks, "latency")].map((row) => JSON.stringify(row)).join("\n") + "\n";
       if (window.voiceAgentDesktop) {
-        const result = await window.voiceAgentDesktop.exportLogs(jsonl);
+        const result = await window.voiceAgentDesktop.exportLogs(jsonl, "latency");
         if (result.saved) setNotice(`已保存到 ${result.path}`);
       } else {
         const url = URL.createObjectURL(new Blob([jsonl], { type: "application/x-ndjson" }));
@@ -133,19 +137,24 @@ function Recorder() {
       <header>
         <div className="heading">
           <span>MambaVoiceLab</span>
-          <h1>语音延迟记录</h1>
+          <h1>{isInterruption ? "打断记录" : "语音延迟记录"}</h1>
         </div>
-        <span className={`status ${state}`} role="status"><i />{status}</span>
+        {!isInterruption && <span className={`status ${state}`} role="status"><i />{status}</span>}
       </header>
 
+      <nav className="recording-views" aria-label="记录类型">
+        <button aria-pressed={!isInterruption} onClick={() => setKind("latency")}>延迟记录</button>
+        <button aria-pressed={isInterruption} onClick={() => setKind("interruption")}>打断记录</button>
+      </nav>
+      {isInterruption ? <InterruptionRecordings /> : <>
       <section className="controls" aria-label="记录控制">
         <button className="primary" onClick={() => active ? stop() : void start()} disabled={saving}>
           {active ? "停止记录" : "开始记录"}
         </button>
-        <button onClick={() => void exportLog()} disabled={!marks.length || active || saving}>
-          {saving ? "正在保存…" : "导出日志"}
+        <button onClick={() => void exportLog()} disabled={!rowCount || active || saving}>
+          {saving ? "正在保存…" : "导出延迟记录"}
         </button>
-        <span>{rows.length} 轮</span>
+        <span>{rowCount} 轮</span>
       </section>
 
       {notice && <p className="notice" role="status">{notice}</p>}
@@ -154,10 +163,10 @@ function Recorder() {
         <p className="notice" role="alert">当前 Pi 客户端仍在用旧版语音插件。请退出并重新打开 Pi 客户端，再开始一轮语音对话。</p>
       )}
 
-      {rows.length === 0 ? (
+      {rowCount === 0 ? (
         <section className="empty">
           <p>{state === "recording" ? "等待语音回合" : "暂无回合记录"}</p>
-          <span>{state === "recording" ? "在当前 Pi 语音会话中照常说话。" : "开始记录后，在 Pi 语音会话中照常对话。"}</span>
+          <span>开始记录后，在当前 Pi 语音会话中照常对话。</span>
         </section>
       ) : (
         <section className="measurements" aria-label="逐轮及分位耗时">
@@ -195,6 +204,7 @@ function Recorder() {
           <p className="footnote">每列只统计已测得的耗时。尾音来自最后一帧人声，首音按设备输出估算。内容首音跳过常见独立开场语。</p>
         </section>
       )}
+      </>}
     </main>
   );
 }

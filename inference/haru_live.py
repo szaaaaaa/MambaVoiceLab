@@ -25,7 +25,7 @@ _SAMPLES = ct.POINTER(ct.c_float)
 _FRAME_CALLBACK = ct.CFUNCTYPE(ct.c_int, _SAMPLES, ct.c_size_t, ct.c_char_p, _POINTER)
 
 
-def input_devices() -> dict[str, int]:
+def input_devices(direction: str = "input") -> dict[str, int]:
     import sounddevice as sd
 
     # WASAPI lists each Windows endpoint once and avoids MME/DirectSound aliases.
@@ -33,7 +33,7 @@ def input_devices() -> dict[str, int]:
     if wasapi is None:
         raise RuntimeError("无法枚举 Windows WASAPI 麦克风。")
     return {dev["name"]: index for index in wasapi["devices"]
-            if (dev := sd.query_devices(index))["max_input_channels"] > 0}
+            if (dev := sd.query_devices(index))[f"max_{direction}_channels"] > 0}
 
 
 class HaruDialogue:
@@ -103,9 +103,12 @@ class HaruDialogue:
         return True
 
 
-def run(library: Path, weights: Path, name: str) -> None:
-    device = input_devices().get(name)
-    if device is None:
+def run(library: Path, weights: Path, name: str | None, output: str | None = None) -> None:
+    device = input_devices().get(name) if name else None
+    output_device = input_devices("output").get(output) if output else None
+    if output and output_device is None:
+        raise RuntimeError(f"找不到输出设备「{output}」。")
+    if name and device is None:
         raise RuntimeError(f"找不到麦克风「{name}」，请重新连接或在语音设置中选择其他设备。")
 
     audio = LocalAudioDaemon(input_sample_rate=INPUT_RATE, output_sample_rate=OUTPUT_RATE, aec_enabled=False)
@@ -119,12 +122,12 @@ def run(library: Path, weights: Path, name: str) -> None:
             overflow.set()
 
     def play(pcm16: np.ndarray) -> None:
-        audio.enqueue_tts_pcm24k(pcm16, turn_id="haru", generation_id="haru", generation_tag=0, char_start=0, char_end=0)
+        audio.enqueue_tts_pcm24k(pcm16, turn_id="haru", generation_id="haru", generation_tag=0, char_start=0, char_end=0, output_device=output_device)
 
     with ExitStack() as cleanup:
         cleanup.callback(audio.close)
         dialogue = HaruDialogue(library, weights, play, cleanup)
-        if not audio.ensure_output_stream():
+        if not audio.ensure_output_stream(output_device=output_device):
             raise RuntimeError("无法打开系统默认音频输出设备。")
         dialogue.start()
         if not audio.start_capture(capture, input_device=device):
@@ -143,17 +146,21 @@ def run(library: Path, weights: Path, name: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-inputs", action="store_true")
+    parser.add_argument("--list-devices", action="store_true")
+    parser.add_argument("--output")
     parser.add_argument("--library", type=Path)
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--input", dest="input_name")
     args = parser.parse_args()
-    if not args.list_inputs and not (args.library and args.weights and args.input_name):
-        parser.error("--library, --weights and --input are required for live dialogue")
+    if not (args.list_inputs or args.list_devices or (args.library and args.weights)):
+        parser.error("--library, --weights are required for live dialogue")
     try:
-        if args.list_inputs:
+        if args.list_devices:
+            print(json.dumps({direction: input_devices(direction) for direction in ("input", "output")}))
+        elif args.list_inputs:
             print(json.dumps(list(input_devices())))
         else:
-            run(args.library, args.weights, args.input_name)
+            run(args.library, args.weights, args.input_name, args.output)
     except (OSError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr, flush=True)
         return 1

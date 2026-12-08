@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { latencyRows, latencyRowStatus, latencySummaries, parseLatencyMark, type LatencyMark } from "../../apps/desktop/renderer/latency";
+import { latencyRows, latencyRowStatus, latencySummaries, parseLatencyMark, recordingMarks, type LatencyMark } from "../../apps/desktop/renderer/latency";
 
 it("pairs the first content segment with its own synthesis stages and excludes text from export", () => {
   const traceId = "turn";
@@ -22,6 +22,31 @@ it("pairs the first content segment with its own synthesis stages and excludes t
   expect(unfinished?.phases[9]).toBeUndefined();
   const decoded = parseLatencyMark({ ...marks[0], text: "private transcript" });
   expect(decoded).toEqual(marks[0]);
+});
+
+it("links old playback cancellation to the incoming utterance and its submission", () => {
+  const traceId = "interruption";
+  const stop = { traceId, stage: "barge_stop", atMs: 460, generationId: "old-gen", code: "partial" } as const;
+  expect(parseLatencyMark({ ...stop, text: "private" })).toEqual(stop);
+  const marks: LatencyMark[] = [
+    { traceId, stage: "speech_end", atMs: 800 },
+    { traceId, stage: "barge_start", atMs: 100 },
+    stop,
+    { traceId, stage: "submitted", atMs: 1500 },
+    { traceId: "echo", stage: "barge_start", atMs: 2000 },
+    { traceId, stage: "llm_text", atMs: 1600 },
+    { traceId: "ordinary", stage: "submitted", atMs: 2100 },
+  ];
+  const rows = latencyRows(marks);
+  expect(rows[0]?.interruption).toMatchObject({ status: "停播后已提交", stopMs: 360, generationId: "old-gen" });
+  expect(rows[1]?.interruption?.status).toBe("检测到重叠");
+  expect(rows[2]?.interruption).toBeUndefined();
+  expect(recordingMarks(marks, "latency").map((mark) => mark.stage)).toEqual([
+    "speech_end", "submitted", "llm_text", "submitted",
+  ]);
+  expect(recordingMarks(marks, "interruption").map((mark) => mark.stage)).toEqual([
+    "speech_end", "barge_start", "barge_stop", "submitted", "barge_start",
+  ]);
 });
 
 it("distinguishes old Pi, suppressed turns, and missing playback measurements", () => {

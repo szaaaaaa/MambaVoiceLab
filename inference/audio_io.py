@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.util import find_spec
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import numpy as np
 from scipy.signal import firwin, upfirdn
+
+if TYPE_CHECKING:
+    from inference.interruption_recording import InterruptionRecording
 
 logger = logging.getLogger(__name__)
 
@@ -121,12 +125,14 @@ class _CaptureResampler:
 
 
 class _WebRtcFrontend:
-    def __init__(self, rate: int) -> None:
+    def __init__(self, rate: int, *, noise_suppression: bool, auto_gain_control: bool) -> None:
         from pywebrtc_audio import AudioProcessor
 
-        settings = dict(sample_rate=rate, noise_suppression=True, auto_gain_control=True, agc_max_gain_db=6.0)
-        self._processor = AudioProcessor(**settings, echo_cancellation=True)
-        self._headphones_processor = AudioProcessor(**settings)
+        settings = dict(sample_rate=rate, noise_suppression=noise_suppression,
+                        auto_gain_control=auto_gain_control)
+        self._processor = AudioProcessor(**settings, echo_cancellation=True, agc_max_gain_db=6.0)
+        # Allow quiet headset speech more gain without amplifying loudspeaker echo.
+        self._headphones_processor = AudioProcessor(**settings, agc_max_gain_db=24.0)
         self._rate = rate
         self._lock = threading.Lock()
         self._render_rate = rate
@@ -178,6 +184,9 @@ class LocalAudioDaemon:
         self.headphones = False
         self.headless = headless
         self._webrtc_frontend: _WebRtcFrontend | None = None
+        self.interruption_recording: InterruptionRecording | None = None
+        self.noise_suppression = True
+        self.auto_gain_control = True
 
         self._lock = threading.Lock()
         self._queue: deque[_PlaybackSegment] = deque()
@@ -197,6 +206,7 @@ class LocalAudioDaemon:
 
         self._in_stream: Any = None
         self._out_stream: Any = None
+        self._output_device: int | str | None = None
         self._out_sample_rate: int = output_sample_rate
         self._output_run_id = uuid4().hex
         self._output_callbacks = 0
@@ -213,19 +223,46 @@ class LocalAudioDaemon:
     def aec_active(self) -> bool:
         return self.aec_enabled and not self.headphones
 
-    def set_audio_frontend(self, frontend: str) -> None:
+    def set_playback_profile(self, profile: str | None, output_device: int | str | None) -> None:
+        self.headphones = profile == "headphones"
+        if profile is not None or self.headless:
+            return
+        try:
+            import sounddevice as sd  # type: ignore[import-untyped]
+
+            name = str(sd.query_devices(output_device, "output")["name"]).strip()
+        except Exception:
+            return
+        self.headphones = bool(re.match(r"^(?:headphones?\b|headsets?\b|earphones?\b|耳机|耳麦)", name, re.I))
+
+    def set_audio_frontend(
+        self, frontend: str | None = None, *, noise_suppression: bool | None = None,
+        auto_gain_control: bool | None = None,
+    ) -> None:
+        if frontend is None:
+            frontend = "webrtc" if self._webrtc_frontend is not None else "legacy"
+        ns = self.noise_suppression if noise_suppression is None else noise_suppression
+        agc = self.auto_gain_control if auto_gain_control is None else auto_gain_control
         if frontend == "legacy":
             self._webrtc_frontend = None
         elif frontend == "webrtc" and find_spec("pywebrtc_audio") is not None:
-            self._webrtc_frontend = _WebRtcFrontend(self.input_sample_rate)
+            if self._webrtc_frontend is None or (ns, agc) != (self.noise_suppression, self.auto_gain_control):
+                self._webrtc_frontend = _WebRtcFrontend(self.input_sample_rate, noise_suppression=ns, auto_gain_control=agc)
         else:
             raise ValueError(f"音频预处理方案不可用：{frontend}")
+        self.noise_suppression, self.auto_gain_control = ns, agc
 
     def audio_frontend_info(self) -> dict[str, str | list[str]]:
         return {
             "engine": "webrtc" if self._webrtc_frontend is not None else "legacy",
             "available_engines": ["legacy", "webrtc"] if find_spec("pywebrtc_audio") else ["legacy"],
         }
+
+    def recording_devices(self) -> dict[str, Any]:
+        return {
+            role: {"device": getattr(stream, "device", None), "sample_rate": getattr(stream, "samplerate", None)}
+            for role, stream in (("input", self._in_stream), ("output", self._out_stream))
+        } | {"headphones": self.headphones, "headless": self.headless}
 
     @property
     def last_levels(self) -> tuple[float, float]:
@@ -271,8 +308,14 @@ class LocalAudioDaemon:
                     if not self._capture_active or on_frame is None or not indata.size:
                         return
                     mono = np.asarray(indata[:, 0], dtype=np.float32)
+                    recording = self.interruption_recording
+                    if recording:
+                        adc_delay = max(0.0, _time_info.currentTime - _time_info.inputBufferAdcTime) if _time_info else 0.0
+                        mono_at = time.monotonic() - adc_delay
+                        recording.audio("mic", mono, capture_sr, mono_at, str(_status or ""))
                     if resampler is not None:
                         mono = resampler.process(mono)
+                    leading_samples = pending.size
                     if pending.size:
                         mono = np.concatenate((pending, mono))
                     end = mono.size - mono.size % self.frame_samples
@@ -288,6 +331,9 @@ class LocalAudioDaemon:
                         with self._lock:
                             self._last_mic_rms_db = rms_db
                         pcm16 = np.clip(processed * 32767.0, -32768, 32767).astype("<i2")
+                        if recording:
+                            first_sample = mono_at + (offset - leading_samples) / self.input_sample_rate
+                            recording.audio("processed", pcm16, self.input_sample_rate, first_sample)
                         frame_pts_ms = pts_ms - (mono.size - offset - self.frame_samples) * 1000 / self.input_sample_rate
                         on_frame(pcm16, frame_pts_ms, rms_db)
 
@@ -345,7 +391,10 @@ class LocalAudioDaemon:
         if self.headless:
             return True
         if self._out_stream is not None:
-            return True
+            if output_device == self._output_device:
+                return True
+            self._out_stream.close()
+            self._out_stream = None
         try:
             import sounddevice as sd  # type: ignore[import-untyped]
 
@@ -375,11 +424,22 @@ class LocalAudioDaemon:
                                 max(0.0, _time_info.outputBufferDacTime - _time_info.currentTime)
                                 if _time_info is not None else 0.0
                             )
+                            recording = self.interruption_recording
+                            spans = [] if recording else None
                             buf = self._pull_output_samples(
                                 frames,
+                                spans,
                                 output_underflow=bool(status.output_underflow),
                                 output_start_ms=time.time_ns() / 1e6 + dac_delay * 1000,
                             )
+                            if recording:
+                                submitted_at = time.monotonic() + dac_delay
+                                recording.audio("output", buf, rate, submitted_at, str(status))
+                                for span in spans or ():
+                                    recording.push("event", dict(type="playback.submitted", component="audio",
+                                                                generation_id=span.generation_id,
+                                                                frames=span.stop - span.start, rate=rate),
+                                                   submitted_at + span.start / rate)
                             outdata[:, 0] = buf
                             if channels > 1:
                                 outdata[:, 1] = buf
@@ -398,6 +458,7 @@ class LocalAudioDaemon:
                     )
                     stream.start()
                     self._out_stream = stream
+                    self._output_device = output_device
                     self._out_sample_rate = sr
                     return True
                 except Exception as exc:

@@ -8,5 +8,5 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("voiceAgentDesktop", {
   isElectron: true,
   getBackendConfig: () => ipcRenderer.invoke("desktop:get-backend-config"),
-  exportLogs: (jsonlContent) => ipcRenderer.invoke("desktop:export-logs", jsonlContent),
+  exportLogs: (jsonlContent, kind) => ipcRenderer.invoke("desktop:export-logs", jsonlContent, kind),
 });

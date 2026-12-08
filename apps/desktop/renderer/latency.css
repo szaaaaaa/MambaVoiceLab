@@ -29,6 +29,14 @@ h1 { margin: 2px 0 0; font-size: clamp(24px, 3vw, 36px); font-weight: 650; }
 .status.recording i { background: var(--accent); }
 .status.connecting i { background: #8b630b; }
 
+.recording-views { display: flex; gap: 8px; margin-bottom: 16px; }
+.recording-views button[aria-pressed="true"] {
+  background: #e9eee7;
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 650;
+}
+
 .controls {
   flex-wrap: wrap;
   padding-bottom: 23px;
