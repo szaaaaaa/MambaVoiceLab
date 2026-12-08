@@ -154,7 +154,7 @@ def benchmark_engine(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--corpus", type=Path, default=Path("outputs/asr-model-ab-corpus"))
+    parser.add_argument("--corpus", type=Path, default=Path("data/eval_sets/asr/asr-model-ab-corpus"))
     parser.add_argument(
         "--engines",
         nargs="+",

@@ -30,6 +30,11 @@ def configure():
 
 
 def load_tts(engine):
+    if engine == "cosyvoice3":
+        from inference.tts.cosyvoice3_tts import CosyVoice3TTS
+
+        return CosyVoice3TTS()
+
     if engine == "qwen3_trt":
         from inference.tts.qwen3_trt_tts import Qwen3TensorRTTTS
 
@@ -130,6 +135,9 @@ async def synthesize(engine, prompts, out, lock_path=None, side=None):
         snapshot, is_local = resolve_local_hf_snapshot(tts.model_id)
         result["model"] = tts.model_id
         result["revision"] = Path(snapshot).name if is_local else None
+    if engine == "cosyvoice3":
+        result["model"] = tts.model_id
+        result["device"] = tts.device
     if engine == "qwen3_trt":
         files = [
             tts.trt_dir / "trt_manifest.json",
@@ -279,7 +287,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     synth = modes.add_parser("synthesize")
-    synth.add_argument("--engine", choices=("melo", "qwen3", "qwen3_trt"), required=True)
+    synth.add_argument("--engine", choices=("melo", "qwen3", "qwen3_trt", "cosyvoice3"), required=True)
     synth.add_argument("--prompts", type=Path, default=PROMPTS)
     synth.add_argument("--out", type=Path, required=True)
     synth.add_argument("--acceptance-lock", type=Path, help="Freeze code, held-out prompts and engine")

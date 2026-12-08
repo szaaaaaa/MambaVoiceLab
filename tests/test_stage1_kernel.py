@@ -15,6 +15,41 @@ from inference.audio_io import LocalAudioDaemon
 from inference.protocol import StreamKind, encode_audio_frame, make_event
 from inference.runtime_manager import pcm16_to_wav_bytes
 from inference.server import create_app
+from inference.tts.cosyvoice3_tts import _extend_qwen_cache_mask
+
+
+def test_voice_settings_validate_before_applying(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app()
+    def missing_model() -> None:
+        raise ValueError("Smart Turn model missing")
+
+    with TestClient(app) as client:
+        initial = client.get("/health").json()["voice_settings"]
+        invalid = client.patch("/v1/voice/settings", json={"vad_start": 0.1, "barge_in": "final"})
+        assert invalid.status_code == 400
+        assert client.get("/health").json()["voice_settings"] == initial
+
+        patch = {"vad_start": 0.6, "vad_end": 0.4, "barge_in": "final", "turn_strategy": "smart_turn"}
+        monkeypatch.setattr(app.state.runtime, "ensure_smart_turn", missing_model)
+        assert client.patch("/v1/voice/settings", json=patch).status_code == 400
+        assert client.get("/health").json()["voice_settings"] == initial
+
+        monkeypatch.setattr(app.state.runtime, "ensure_smart_turn", lambda: None)
+        response = client.patch("/v1/voice/settings", json=patch)
+        assert response.status_code == 200
+        assert response.json() == {**initial, **patch}
+        assert client.get("/health").json()["voice_settings"] == response.json()
+
+
+def test_cosyvoice_cache_mask_keeps_prior_tokens_visible() -> None:
+    torch = pytest.importorskip("torch")
+    kwargs = {
+        "past_key_values": SimpleNamespace(get_seq_length=lambda: 3),
+        "attention_mask": torch.ones(1, 1, dtype=torch.bool),
+        "inputs_embeds": torch.zeros(1, 1, 2),
+    }
+    _extend_qwen_cache_mask(None, (), kwargs)
+    assert kwargs["attention_mask"].tolist() == [[True, True, True, True]]
 
 
 def test_local_audio_daemon_cursor_duck_pause_resume_cancel_and_aec() -> None:
@@ -305,10 +340,10 @@ def test_rest_registry_hot_swap_ab_tests_and_experiments() -> None:
     # 2. Hot-swap turn strategy & TTS engine + reject invalid task cleanly.
     act1 = client.post(
         "/v1/models/activate",
-        json={"task": "turn_strategy", "checkpoint_id": "smart_turn"},
+        json={"task": "turn_strategy", "checkpoint_id": "adapter"},
     )
     assert act1.status_code == 200
-    assert act1.json()["turn_strategy"] == "smart_turn"
+    assert act1.json()["turn_strategy"] == "adapter"
 
     act_bad = client.post(
         "/v1/models/activate",

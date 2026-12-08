@@ -7,6 +7,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,7 @@ class Qwen3TensorRTTTS:
         self.sample_rate = int(self.manifest["sample_rate"])
         self.chunk_frames = chunk_frames
         self.left_context_frames = left_context_frames
+        self._streaming_lock = asyncio.Lock()
 
         # Dedicated non-default CUDA stream so TensorRT enqueueV3 runs with zero implicit sync!
         self._stream = torch.cuda.Stream()
@@ -414,24 +416,34 @@ class Qwen3TensorRTTTS:
         cancel_event: asyncio.Event | None = None,
     ) -> AsyncIterator[TTSChunk]:
         cleaned = text.strip()
-        if not cleaned:
+        if not cleaned or (cancel_event is not None and cancel_event.is_set()):
             return
         speaker = "Vivian" if speaker_profile == "default" else speaker_profile
         t0 = time.perf_counter()
         chunk_idx = 0
-        for wav_f32, sr in self.generate_custom_voice_streaming(cleaned, speaker=speaker):
-            if cancel_event is not None and cancel_event.is_set():
-                return
-            pcm16 = np.clip(wav_f32 * 32767.0, -32768, 32767).astype("<i2")
-            ttfa_ms = (time.perf_counter() - t0) * 1000.0 if chunk_idx == 0 else 0.0
-            yield TTSChunk(
-                chunk_index=chunk_idx,
-                pcm16=pcm16,
-                sample_rate=sr,
-                char_start=base_char_start,
-                char_end=base_char_start + len(cleaned),
-                duration_ms=(pcm16.size / sr) * 1000.0,
-                ttfa_ms=ttfa_ms,
-            )
-            chunk_idx += 1
-            await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        async with self._streaming_lock:
+            # Keep the CUDA stream context on one worker and leave the voice WebSocket responsive.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                frames = self.generate_custom_voice_streaming(
+                    cleaned, speaker=speaker, language=os.getenv("VOICE_AGENT_TTS_LANGUAGE", "Chinese"),
+                )
+                try:
+                    while cancel_event is None or not cancel_event.is_set():
+                        audio = await loop.run_in_executor(worker, next, frames, None)
+                        if audio is None or (cancel_event is not None and cancel_event.is_set()):
+                            break
+                        wav_f32, sr = audio
+                        pcm16 = np.clip(wav_f32 * 32767.0, -32768, 32767).astype("<i2")
+                        yield TTSChunk(
+                            chunk_index=chunk_idx,
+                            pcm16=pcm16,
+                            sample_rate=sr,
+                            char_start=base_char_start,
+                            char_end=base_char_start + len(cleaned),
+                            duration_ms=(pcm16.size / sr) * 1000.0,
+                            ttfa_ms=(time.perf_counter() - t0) * 1000.0 if chunk_idx == 0 else 0.0,
+                        )
+                        chunk_idx += 1
+                finally:
+                    await loop.run_in_executor(worker, frames.close)

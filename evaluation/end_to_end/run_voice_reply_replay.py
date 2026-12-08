@@ -124,7 +124,7 @@ def run(engine: str | None) -> dict[str, Any]:
         raise RuntimeError("Requires cached Whisper and Melo models")
     if not runtime.tts.ensure_loaded() or not runtime.vad.backend_name.startswith("silero"):
         raise RuntimeError("Requires local real Qwen3 and Silero models")
-    audio = load_audio(Path("outputs/asr-realtime-corpus"))
+    audio = load_audio(Path("data/eval_sets/asr/asr-realtime-corpus"))
     torch.cuda.empty_cache()
     one_trial(runtime, audio["homophone"], engine)
     torch.cuda.reset_peak_memory_stats()

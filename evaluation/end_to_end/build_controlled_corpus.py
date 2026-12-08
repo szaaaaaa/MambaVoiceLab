@@ -139,7 +139,7 @@ def build(humdial, technical, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--humdial", type=Path, default=Path("outputs/humdial-cn-regression-v1/manifest.jsonl"))
+    parser.add_argument("--humdial", type=Path, default=Path("data/eval_sets/system/humdial-cn-regression-v1/manifest.jsonl"))
     parser.add_argument("--technical", type=Path, default=TECHNICAL_CORPUS)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()

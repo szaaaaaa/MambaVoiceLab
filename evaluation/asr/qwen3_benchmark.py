@@ -173,6 +173,44 @@ def compare(before, after):
     return result
 
 
+def recorded_regression_rows(directory, rows):
+    from evaluation.acceptance import verify_reviewed_audio
+
+    if len({row["sample_id"] for row in rows}) != len(rows) or any(row["split"] != "regression" for row in rows):
+        raise ValueError("Personal ASR regression requires a regression-only manifest with unique samples")
+    selected = []
+    for row in rows:
+        if row["action"] == "ignore":
+            continue
+        tokens = mixed_tokens(row["reference"])
+        if (
+            not tokens
+            or row["speech_end_annotation"] != "human_reviewed"
+            or not all(row.get(key) for key in ("speaker_id", "session_id", "text_group_id"))
+        ):
+            raise ValueError(f"Missing reviewed transcript or recording metadata: {row['sample_id']}")
+        verify_reviewed_audio(directory.resolve(), row)
+        info = sf.info(directory / row["audio"])
+        if (info.samplerate, info.channels, info.subtype) != (16000, 1, "PCM_16") or not info.frames:
+            raise ValueError(f"Invalid reviewed PCM: {row['sample_id']}")
+        has_latin = any(LATIN_WORD.fullmatch(word) for word in tokens)
+        has_han = any("\u3400" <= word <= "\u9fff" for word in tokens)
+        selected.append(
+            dict(
+                row,
+                id=row["sample_id"],
+                wav=row["audio"],
+                samples=info.frames,
+                text=row["reference"],
+                category=("mixed" if has_latin else "zh") if has_han else "en",
+                source="recorded",
+            )
+        )
+    if not selected:
+        raise ValueError("Personal ASR regression needs at least one reviewed speech sample")
+    return selected
+
+
 def run(directory, engine, *, reviewed=False):
     started = datetime.now(UTC).isoformat()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
@@ -184,7 +222,10 @@ def run(directory, engine, *, reviewed=False):
         rows = reviewed_asr_rows(manifest)
     else:
         rows = read_rows(manifest)
-        verify_benchmark_corpus(directory, rows)
+        if rows and "sample_id" in rows[0] and "speech_end_annotation" in rows[0]:
+            rows = recorded_regression_rows(directory, rows)
+        else:
+            verify_benchmark_corpus(directory, rows)
     os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["VOICE_AGENT_LOAD_HEAVY_MODELS"] = "0"
     os.environ["VOICE_AGENT_SENSEVOICE_LANGUAGE"] = "auto"
@@ -254,7 +295,9 @@ if __name__ == "__main__":
     parser.add_argument("--engine", choices=sorted(VALID_ASR_ENGINES), required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
-    parser.add_argument("--reviewed", action="store_true", help="Score mixed speech from a reviewed acceptance manifest")
+    parser.add_argument(
+        "--reviewed", action="store_true", help="Score mixed speech from a reviewed acceptance manifest"
+    )
     args = parser.parse_args()
     if args.baseline and args.baseline.resolve() == args.out.resolve():
         parser.error("--baseline and --out must be different files")

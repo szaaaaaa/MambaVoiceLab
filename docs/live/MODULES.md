@@ -55,7 +55,7 @@ flowchart TD
         Server["inference/server.py (127.0.0.1:8765)"]
         AudioDaemon["inference/audio_io.py (WASAPI 采集/播放/游标/AEC)"]
         Models["Silero VAD · 流式 ASR · CausalTurnGRU · Qwen3-TTS"]
-        TrainPipe["training/* (Google Drive / HF streaming=True)"]
+        TrainPipe["training/* (data/ / HF streaming=True)"]
         EvalSuite["evaluation/* -> models/registry.json & docs/experiments/"]
     end
 
@@ -242,11 +242,11 @@ class LocalAudioDaemon:
 
 ## 5. 云端流式训练流水线（`training/`）与模型注册表
 
-**覆盖需求**：PRD §4.1–§4.4 及云盘数据集硬约束。
+**覆盖需求**：PRD §4.1–§4.4 及仓库数据目录规范。
 
 ### 5.1 云端与流式数据访问层（`training/storage.py`）
-- 统一通过环境变量 `VOICE_AGENT_DATA_ROOT`（指向 Google Drive 挂载目录或 AutoDL 云盘目录）解析数据与大模型中间产物路径；
-- 封装 `iter_streaming_dataset(hf_repo_id, split, ...)`，强制启用 `datasets.load_dataset(..., streaming=True)` 流式迭代音频样本并在内存中即时重采样至 16kHz / 24kHz，严禁向本机仓库目录落盘原始数据集归档包。
+- 本地数据路径使用仓库 `data/`，支持 `VOICE_AGENT_DATA_ROOT` 的脚本以该目录为根。云端目录沿用同样的相对结构。[数据目录规范](../../data/README.md)
+- Hugging Face 数据可用 `datasets.load_dataset(..., streaming=True)` 按需读取。保存到本地的原始归档进入 `data/raw/`，处理后的样本与特征进入 `data/processed/`。
 
 ### 5.2 三大训练子模块
 1. `training/turn_adapter/`：提取冻结 ASR Encoder 多层因果特征缓存 → 训练 `CausalTurnGRU` → 自动运行 `TURN-A0~A5` 与层数/隐藏维消融实验 → 导出最优权重至 `models/turn_adapter/`。

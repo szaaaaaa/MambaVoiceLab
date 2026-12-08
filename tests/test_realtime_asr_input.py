@@ -85,6 +85,27 @@ def test_whisper_consumes_fresh_taps_and_never_drops_voiced_tail(monkeypatch: py
     assert calls == [True, True, True, False]
 
 
+@pytest.mark.parametrize("first_text", ["", "encoder"])
+def test_qwen_realtime_retries_empty_partial_and_decodes_voiced_tail(
+    monkeypatch: pytest.MonkeyPatch, first_text: str,
+) -> None:
+    asr = NemotronStreamingASR(device="cpu")
+    asr._qwen_asr_model = object()
+    decoded: list[int] = []
+
+    def decode(state: Any) -> str:
+        decoded.append(state.accumulated_samples)
+        return "encoder" if len(decoded) > 1 else first_text
+
+    monkeypatch.setattr(asr, "_run_qwen_asr_step", decode)
+    frame = np.full(320, 1000, dtype=np.int16)
+    for _ in range(65):
+        asr.process_chunk("qwen", frame, is_speech=True, realtime=True, extract_features=False)
+    assert decoded == [5120, 10240, 20480]
+    assert asr.finalize_utterance("qwen").partial_text == "encoder"
+    assert decoded == [5120, 10240, 20480, 20800]
+
+
 def test_whisper_step_passes_attention_mask_and_long_token_budget() -> None:
     asr = NemotronStreamingASR(device="cpu")
     seen_proc_kwargs: dict[str, Any] = {}
@@ -294,6 +315,56 @@ def test_output_health_counts_device_callbacks_only(monkeypatch: pytest.MonkeyPa
     observed = daemon.output_health
     assert observed.pop("run_id") != run_id
     assert observed == {"headless": True, "callbacks": 0, "active_callbacks": 0, "underflows": 0}
+
+
+@pytest.mark.parametrize("pi_version", [0, 1])
+def test_latency_socket_records_local_turn_and_nonzero_device_output(
+    monkeypatch: pytest.MonkeyPatch, pi_version: int,
+) -> None:
+    runtime = InferenceRuntimeManager()
+    monkeypatch.setattr(runtime.asr, "_hf_asr_model", object())
+    monkeypatch.setattr(runtime.asr, "active_backend", "transformers:fixture")
+    monkeypatch.setattr(runtime.asr, "_run_hf_whisper_step", lambda *_args, **_kwargs: "语音诊断")
+    monkeypatch.setattr(runtime.vad, "score_frame", lambda pcm: float(np.any(pcm)))
+    daemon = LocalAudioDaemon(headless=True)
+    with (
+        TestClient(create_app(runtime, audio_daemon=daemon)) as client,
+        client.websocket_connect("/ws/v1/latency") as trace,
+        client.websocket_connect("/ws/v1/voice") as voice,
+    ):
+        assert client.get("/health").json()["latency_trace_version"] == 2
+        assert trace.receive_json() == {"kind": "ready"}
+        voice.send_json(make_event("session.init", "trace-test", {
+            "audio_mode": "local_device",
+            **({"latency_trace_version": pi_version} if pi_version else {}),
+        }).model_dump())
+        for index in range(90):
+            voice.send_bytes(encode_audio_frame(
+                stream_kind=StreamKind.MIC_INPUT, seq=index, pts_ms=(index + 1) * 20,
+                sample_rate=16000, generation_tag=0, pcm16=np.full(320, 1000 if index < 16 else 0, dtype=np.int16),
+            ))
+        while (event := voice.receive_json())["type"] != "asr.final":
+            pass
+        trace_id = event["event_id"]
+        stages = [trace.receive_json() for _ in range(3)]
+        assert [mark["stage"] for mark in stages] == ["speech_end", "endpoint", "asr_final"]
+        assert all(mark["traceId"] == trace_id and "text" not in mark for mark in stages)
+        assert stages[0]["piTraceVersion"] == pi_version
+        assert event["payload"].get("trace_id") == (trace_id if pi_version else None)
+        if not pi_version:
+            return
+        voice.send_json(make_event("latency.mark", "trace-test", {
+            "trace_id": trace_id, "stage": "submitted",
+        }).model_dump())
+        assert trace.receive_json()["stage"] == "submitted"
+        daemon.enqueue_tts_pcm24k(
+            np.array([0, 0, 16384, 16384], dtype=np.int16),
+            turn_id="turn", generation_id="reply", generation_tag=1, char_start=0, char_end=3,
+            sentence_index=0, trace_id=trace_id,
+        )
+        assert np.all(daemon._pull_output_samples(2, output_start_ms=1000) == 0)
+        assert np.all(daemon._pull_output_samples(2, output_start_ms=1001) == 0.5)
+        assert trace.receive_json() == {"traceId": trace_id, "stage": "audio_out", "atMs": 1001.0, "segment": 0}
 
 
 def test_local_playback_profile_and_config_control_energy_gate() -> None:

@@ -8,5 +8,12 @@
 - `models/hf_cache/`：Hugging Face 模型缓存（`HF_HOME`）
 - `models/asr/`：Nemotron Streaming 基础权重与微调 Checkpoint
 - `models/tts/`：Qwen3-TTS 0.6B 基础权重、音色参考音频特征与微调权重
-- `models/turn_adapter/`：Causal GRU Turn Adapter 训练权重与阈值校准元数据
+- `models/turn_adapter/`：Causal GRU Turn Adapter 训练权重、阈值校准元数据和 [Smart Turn v3.2 CPU ONNX](https://huggingface.co/pipecat-ai/smart-turn-v3/blob/main/smart-turn-v3.2-cpu.onnx)。将 Smart Turn 权重保存为 `models/turn_adapter/smart-turn-v3.2-cpu.onnx`，SHA-256 为 `2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f`。
 - `models/registry.json`：本地模型版本注册清单（记录 Checkpoint 哈希、训练实验 ID 与精度配置）
+
+## Pi 语音设置的本地模型
+
+- **X-ASR INT8**：把 [Sherpa-ONNX 160 ms 中英标点版](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html)解压到 `models/asr/`，保留发布包的目录名。实时调度使用现有 Silero VAD，X-ASR 负责流式转写。
+- **CosyVoice 3 0.5B**：把 [官方权重](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512)的 `cosyvoice3.yaml`、`llm.pt`、`flow.pt`、`hift.pt`、`campplus.onnx`、`speech_tokenizer_v3.onnx` 和 `CosyVoice-BlankEN/` 下载到 `models/tts/Fun-CosyVoice3-0.5B-2512/`。将 [QwenAudio/CosyVoice](https://github.com/QwenAudio/CosyVoice) 检出到 `models/tts/CosyVoice-runtime/` 并初始化 `third_party/Matcha-TTS` 子模块。本机验证使用源码版本 `074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`。
+- **Windows 运行时**：保持项目现有 CUDA PyTorch。在项目虚拟环境中安装 `conformer==0.3.2 diffusers==0.32.2 hyperpyyaml==1.2.3 inflect==7.3.1 lightning modelscope==1.20.0 openai-whisper==20250625 x-transformers==2.11.24 pyworld==0.3.5 gdown rich hydra-core matplotlib wget==3.2 torchcodec==0.11.1`。TorchCodec 0.11.1 配合 PyTorch 2.11。将 [FFmpeg 8.1 Windows 共享构建](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest)解压到 `models/tts/CosyVoice-ffmpeg/`，保留包含 `bin/avcodec-62.dll` 的发布目录。文本切分使用上游内置前端。
+- **WebRTC APM**：安装 `pywebrtc-audio==0.2.0`。外放模式启用 AEC3、NS 和 AGC2，耳机模式保留 NS 和 AGC2。NS 使用 12 dB 档位，AGC2 的自适应增益上限为 6 dB。

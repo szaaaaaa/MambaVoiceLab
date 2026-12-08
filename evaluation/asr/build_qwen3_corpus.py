@@ -11,8 +11,8 @@ import soundfile as sf
 from filelock import FileLock
 from scipy.signal import resample_poly
 
-DEFAULT_CORPUS = Path("outputs/qwen3-asr-v1")
-TECHNICAL_CORPUS = Path("outputs/qwen3-asr-technical-v1")
+DEFAULT_CORPUS = Path("data/eval_sets/asr/qwen3-asr-v1")
+TECHNICAL_CORPUS = Path("data/eval_sets/asr/qwen3-asr-technical-v1")
 MODEL = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
 PROMPTS = Path(__file__).with_name("qwen3_prompts.tsv")
 SPEAKERS = ("Vivian", "Ryan", "Uncle_Fu")

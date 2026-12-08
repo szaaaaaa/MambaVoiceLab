@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 import numpy as np
+import torch
 from scipy.signal import resample_poly
 from starlette.testclient import TestClient
 
@@ -72,27 +73,34 @@ def technical_recall(refs: list[str], hyps: list[str]) -> float:
     return sum(matches) / len(matches)
 
 
-def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) -> dict[str, Any]:
+def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray, *, pace: bool = False) -> dict[str, Any]:
     from inference.server import create_app
 
     reference, idle, playing = CASES[name]
     runtime.vad.reset()
     recorder: list[dict[str, Any]] = []
-    decode_spans: list[int] = []
+    decodes: list[dict[str, Any]] = []
     t_ends: list[int] = []
     t_frame = 0
-    decode_ms = 0.0
+    previous_samples = 0
+    finalizing = False
     gains = []
     original = runtime.asr._run_asr_step
     original_final = runtime.asr.finalize_utterance
     original_vad = runtime.vad.score_frame
 
     def decode(state: Any, **kwargs: Any) -> str:
-        nonlocal decode_ms
-        decode_spans.append(state.accumulated_samples)
+        nonlocal previous_samples
+        samples = state.accumulated_samples
         start = time.perf_counter()
         text = original(state, **kwargs)
-        decode_ms += (time.perf_counter() - start) * 1000
+        decodes.append({
+            "input_ms": samples / 16,
+            "repeated_input_ms": min(samples, previous_samples) / 16,
+            "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
+            "final": finalizing,
+        })
+        previous_samples = samples
         return text
 
     def score(pcm_16k: np.ndarray) -> float:
@@ -101,8 +109,14 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
         return original_vad(pcm_16k)
 
     def finalize(session_id: str) -> Any:
+        nonlocal previous_samples, finalizing
         t_ends.append(t_frame)
-        return original_final(session_id)
+        finalizing = True
+        try:
+            return original_final(session_id)
+        finally:
+            finalizing = False
+            previous_samples = 0
 
     daemon = LocalAudioDaemon(headless=True)
     app = create_app(runtime, audio_daemon=daemon)
@@ -123,13 +137,18 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
             )
             daemon.drain_software_output(480)
         samples = np.concatenate((np.zeros(round(idle * 16000), dtype=np.float32), pcm, np.zeros(20800, dtype=np.float32)))
+        clock_start = time.perf_counter()
+        wall_start_ms = time.time_ns() / 1e6
         for offset in range(0, samples.size, 320):
             block = samples[offset:offset + 320]
+            pts_ms = (offset + 320) / 16
+            if pace:
+                time.sleep(max(0, clock_start + pts_ms / 1000 - time.perf_counter()))
             processed = daemon._apply_aec_attenuation(block)
             if np.any(block):
                 gains.append(float(np.linalg.norm(processed) / np.linalg.norm(block)))
             ws.send_bytes(encode_audio_frame(
-                stream_kind=StreamKind.MIC_INPUT, seq=offset // 320, pts_ms=(offset + 320) / 16,
+                stream_kind=StreamKind.MIC_INPUT, seq=offset // 320, pts_ms=pts_ms,
                 sample_rate=16000, generation_tag=0, pcm16=(processed * 32767).astype(np.int16),
             ))
         ws.send_text(make_event("model.switch", name, {"target": "sentinel"}).model_dump_json())
@@ -145,12 +164,18 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
         return [ev["payload"] for ev in recorder if ev["type"] == kind]
 
     starts, ends, partials, finals = (events(kind) for kind in ("vad.start", "vad.end", "asr.partial", "asr.final"))
+    first_partial = next((ev for ev in recorder if ev["type"] == "asr.partial"), None)
+    last_final = next((ev for ev in reversed(recorder) if ev["type"] == "asr.final"), None)
     return {
         "reference": reference, "hypothesis": " ".join(f["text"] for f in finals if f["text"]),
-        "duration_s": pcm.size / 16000, "decode_ms": round(decode_ms, 2),
-        "first_decode_input_ms": decode_spans[0] / 16 if decode_spans else 0,
-        "final_decode_input_ms": decode_spans[-1] / 16 if finals else 0,
-        "decode_calls": len(decode_spans), "partial_events": len(partials),
+        "duration_s": pcm.size / 16000, "decode_ms": round(sum(row["elapsed_ms"] for row in decodes), 2),
+        "first_decode_input_ms": decodes[0]["input_ms"] if decodes else 0,
+        "final_decode_input_ms": decodes[-1]["input_ms"] if decodes and finals else 0,
+        "decode_calls": len(decodes), "partial_events": len(partials), "decodes": decodes,
+        "first_partial_ms_from_clip_start": round(first_partial["timestamp_ms"] - wall_start_ms - idle * 1000, 2)
+        if pace and first_partial else None,
+        "final_ms_from_clip_end": round(last_final["timestamp_ms"] - wall_start_ms - idle * 1000 - pcm.size / 16, 2)
+        if pace and last_final else None,
         "preroll_ms": [s["preroll_included_ms"] for s in starts],
         "detected_turns": len(ends), "speech_duration_ms": [e["speech_duration_ms"] for e in ends],
         "vad_end_ms_after_last_vad_speech": t_ends[-1] - ends[-1]["silence_start_pts_ms"] if ends else None,
@@ -159,9 +184,10 @@ def replay_case(runtime: InferenceRuntimeManager, name: str, pcm: np.ndarray) ->
     }
 
 
-def run(directory: Path, *, asr_engine: str | None = None) -> dict[str, Any]:
+def run(directory: Path, *, asr_engine: str | None = None, pace: bool = False) -> dict[str, Any]:
     # Only ASR is under test; don't load unrelated TTS weights into the service.
     os.environ["VOICE_AGENT_LOAD_HEAVY_MODELS"] = "0"
+    os.environ["VOICE_AGENT_PRELOAD_HEAVY_MODELS"] = "0"
     os.environ["VOICE_AGENT_ASR_LANGUAGE"] = "zh"
     audio = load_audio(directory)
     runtime = InferenceRuntimeManager()
@@ -175,7 +201,12 @@ def run(directory: Path, *, asr_engine: str | None = None) -> dict[str, Any]:
     runtime.asr.process_chunk("warmup", (audio["mixed"] * 32767).astype(np.int16), is_speech=True)
     runtime.asr.finalize_utterance("warmup")
     runtime.asr.reset_state("warmup")
-    rows = {name: replay_case(runtime, name, audio[name]) for name in CASES}
+    cuda = runtime.asr.device == "cuda"
+    if cuda:
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+    resident_mib = torch.cuda.memory_allocated() / 2**20 if cuda else None
+    rows = {name: replay_case(runtime, name, audio[name], pace=pace) for name in CASES}
     refs = [r["reference"] for r in rows.values()]
     hyps = [r["hypothesis"] for r in rows.values()]
     commands = ("weak_interrupt", "weak_continue")
@@ -195,6 +226,8 @@ def run(directory: Path, *, asr_engine: str | None = None) -> dict[str, Any]:
     return {
         "engine": runtime.asr.asr_engine,
         "backend": runtime.asr.active_backend, "vad": runtime.vad.backend_name, "device": runtime.asr.device,
+        "paced": pace, "torch_resident_mib": resident_mib,
+        "torch_peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20 if cuda else None,
         "rows": rows, "asr": asdict(asr), "turn": asdict(turn), "technical_term_recall": technical_recall(refs, hyps),
         "weak_bargein_transcript_recall": asr.command_accuracy,
         "weak_backchannel_detected": rows["weak_backchannel"]["detected_turns"] > 0,
@@ -203,11 +236,12 @@ def run(directory: Path, *, asr_engine: str | None = None) -> dict[str, Any]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--corpus", type=Path, default=Path("outputs/asr-realtime-corpus"))
+    parser.add_argument("--corpus", type=Path, default=Path("data/eval_sets/asr/asr-realtime-corpus"))
     parser.add_argument("--asr-engine", default=None, help="whisper_base | whisper_turbo | qwen3_asr | sensevoice")
+    parser.add_argument("--pace", action="store_true", help="Send PCM on the 20 ms capture clock")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    result = run(args.corpus, asr_engine=args.asr_engine)
+    result = run(args.corpus, asr_engine=args.asr_engine, pace=args.pace)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(args.out)

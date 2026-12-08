@@ -126,9 +126,11 @@ def read_mono(root, relative_path, channel_text, sample):
     return np.clip(mono, -1, 32767 / 32768), len(wave) * 1000 / rate, sha256(source), rate, channel
 
 
-def import_recordings(sheet, out):
+def import_recordings(sheet, out, *, splits=("regression", "acceptance"), reviewed_only=False):
     with sheet.open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file, delimiter="\t"))
+    if reviewed_only:
+        rows = [row for row in rows if row["reviewed"].strip().lower() == "yes"]
     if not rows or len({row["sample_id"] for row in rows}) != len(rows):
         raise ValueError("Recording annotations are empty or contain duplicate IDs")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -138,12 +140,12 @@ def import_recordings(sheet, out):
         with TemporaryDirectory(dir=out.parent) as directory:
             stage = Path(directory) / "recordings"
             stage.mkdir()
-            _write_recordings(rows, sheet.resolve().parent, stage)
+            _write_recordings(rows, sheet.resolve().parent, stage, splits)
             stage.rename(out)
     return out / "manifest.jsonl"
 
 
-def _write_recordings(rows, root, out):
+def _write_recordings(rows, root, out, splits):
     manifest = []
     for row in rows:
         sample = row["sample_id"]
@@ -151,7 +153,7 @@ def _write_recordings(rows, root, out):
         silence = action == "ignore"
         if (
             not re.fullmatch(r"[\w-]+", sample)
-            or row["split"] not in ("regression", "acceptance")
+            or row["split"] not in splits
             or action not in ACTIONS
             or row["reviewed"].strip().lower() != "yes"
             or not row["session_id"].strip()
@@ -189,6 +191,10 @@ def _write_recordings(rows, root, out):
             speech_end_sample=end_sample,
             speech_end_annotation="human_reviewed",
         )
+        if row.get("terms", "").strip():
+            record["terms"] = row["terms"].split()
+        if row.get("input_device", "").strip():
+            record["input_device"] = row["input_device"].strip()
         if row.get("turn_index"):
             record["turn_index"] = int(row["turn_index"])
         if action == "wait_then_respond":

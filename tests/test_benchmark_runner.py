@@ -98,9 +98,9 @@ def test_release_preflight_checks_inputs_and_required_reports(tmp_path, monkeypa
     with pytest.raises(ValueError, match="Acceptance audio changed"):
         preflight(lock_path, policy_path, reviewed)
     audio.write_bytes(original)
-    component_only = json.loads(lock_path.read_text(encoding="utf-8"))
-    component_only["candidate"] = "whisper_turbo:qwen3_trt"
-    lock_path.write_text(json.dumps(component_only), encoding="utf-8")
+    unsupported = json.loads(lock_path.read_text(encoding="utf-8"))
+    unsupported["candidate"] = "whisper_turbo:unknown_tts"
+    lock_path.write_text(json.dumps(unsupported), encoding="utf-8")
     with pytest.raises(ValueError, match="Unsupported system candidate"):
         preflight(lock_path, policy_path, reviewed)
     write_lock()
@@ -144,8 +144,9 @@ def test_system_acceptance_uses_frozen_speaker_grouping(tmp_path, monkeypatch):
     )), encoding="utf-8")
     monkeypatch.setattr(acceptance, "verify_lock", lambda *args: "locked")
 
-    def fake_run(pair, directory, limit, reviewed, split, cluster_by):
+    def fake_run(pair, directory, limit, reviewed, split, cluster_by, pipeline_args):
         assert cluster_by == "speaker_id"
+        assert not pipeline_args
         return dict(protocol=REPLAY_PROTOCOL, split=split, cluster_by=cluster_by, summary={}, samples=[])
 
     monkeypatch.setattr(runner, "system_run", fake_run)
@@ -763,8 +764,9 @@ def test_system_rounds_reverse_process_order_without_losing_pairing(tmp_path, mo
     out = tmp_path / "rounds"
     calls = []
 
-    def fake_run(pair, directory, limit, reviewed, split, cluster_by):
+    def fake_run(pair, directory, limit, reviewed, split, cluster_by, pipeline_args):
         assert cluster_by == "auto"
+        assert pipeline_args == ["--audio-frontend", "webrtc", "--barge-in", "final"]
         calls.append(pair[0])
         sample = dict(id="one", action="respond", anchor="energy_proxy", trace=[], ok=True, ttfs_ms=10 + len(calls))
         return dict(protocol="pi", corpus_sha256="same", summary={"passed": 1}, samples=[sample])
@@ -782,6 +784,10 @@ def test_system_rounds_reverse_process_order_without_losing_pairing(tmp_path, mo
             "whisper_turbo",
             "--rounds",
             "2",
+            "--audio-frontend",
+            "webrtc",
+            "--barge-in",
+            "final",
             "--out",
             str(out),
         ],

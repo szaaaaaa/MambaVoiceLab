@@ -31,8 +31,9 @@ def rms(wave):
     return float(np.sqrt(np.mean(wave**2)))
 
 
-def replay(far, near, aec_enabled):
+def replay(far, near, aec_enabled, frontend="legacy"):
     daemon = LocalAudioDaemon(output_sample_rate=RATE, aec_enabled=aec_enabled, headless=True)
+    daemon.set_audio_frontend(frontend)
     speaker = np.pad(np.round(np.clip(far * 32768, -32768, 32767)).astype(np.int16), (0, FRAME))
     daemon.enqueue_tts_pcm24k(
         speaker,
@@ -54,7 +55,7 @@ def replay(far, near, aec_enabled):
     return echo, residual
 
 
-def measure(far, near):
+def measure(far, near, frontend="legacy"):
     count = min(len(far), len(near)) // FRAME * FRAME
     if count < RATE or min(rms(far[:count]), rms(near[:count])) < 1e-5:
         raise ValueError("Need at least one second of non-silent signals")
@@ -62,11 +63,11 @@ def measure(far, near):
     near = near[:count] / rms(near[:count]) * 0.08
     result = {}
     for enabled in (False, True):
-        echo, residual = replay(far, np.zeros_like(near), enabled)
+        echo, residual = replay(far, np.zeros_like(near), enabled, frontend)
         doubletalk = {}
         for level_db in (-20, 0):
             target = near * 10 ** (level_db / 20)
-            _, output = replay(far, target, enabled)
+            _, output = replay(far, target, enabled, frontend)
             active = np.abs(target) >= max(1e-5, rms(target) * 0.25)
             doubletalk[str(level_db)] = {
                 "near_end_signal_to_error_db": compute_erle_db(target[active], (output - target)[active]),
@@ -84,10 +85,12 @@ if __name__ == "__main__":
     parser.add_argument("--far", type=Path, required=True)
     parser.add_argument("--near", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--frontend", choices=("legacy", "webrtc"), default="legacy")
     args = parser.parse_args()
-    scores = measure(read_mono(args.far), read_mono(args.near))
+    scores = measure(read_mono(args.far), read_mono(args.near), args.frontend)
     report = {
         "protocol": "software-echo-gate-fir-v1",
+        "frontend": args.frontend,
         "rate_hz": RATE,
         "echo_taps_delay_samples_and_gain": ECHO_TAPS,
         "far_sha256": sha256(args.far),

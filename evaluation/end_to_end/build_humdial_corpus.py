@@ -89,7 +89,7 @@ def build(source_zip, out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
-    parser.add_argument("--out", type=Path, default=Path("outputs/humdial-cn-regression-v1"))
+    parser.add_argument("--out", type=Path, default=Path("data/eval_sets/system/humdial-cn-regression-v1"))
     args = parser.parse_args()
     result = build(args.zip, args.out)
     print(f"{result} sha256={sha256(result)}")

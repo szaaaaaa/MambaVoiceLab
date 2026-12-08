@@ -39,8 +39,8 @@ import type {
 } from "./pi-host-types.js";
 
 export type VoiceInputMode = "handsfree" | "ptt";
-export type VoiceAsrEngine = "qwen3_asr" | "whisper_turbo" | "sensevoice" | "whisper_base";
-export type VoiceTtsEngine = "melo" | "qwen3" | "fast";
+export type VoiceAsrEngine = "qwen3_asr" | "whisper_turbo" | "sensevoice" | "whisper_base" | "x_asr";
+export type VoiceTtsEngine = "melo" | "qwen3" | "qwen3_trt" | "cosyvoice3" | "fast";
 
 export interface VoiceTransport {
   isConnected(): boolean;
@@ -61,6 +61,7 @@ export interface PiVoiceControllerOptions {
   sessionId?: string;
   autoSpawnBackend?: boolean;
   turnStrategy?: TurnStrategy;
+  bargeIn?: "partial" | "final";
   asrEngine?: VoiceAsrEngine;
   ttsEngine?: VoiceTtsEngine;
   playbackProfile?: PlaybackProfile;
@@ -116,6 +117,7 @@ export class PiVoiceSessionController {
   private pttActive = false;
   private asrEngine?: VoiceAsrEngine;
   private ttsEngine?: VoiceTtsEngine;
+  private bargeIn: "partial" | "final";
   private playbackProfile: PlaybackProfile;
   private speakerProfile: string;
   private voiceApproveTools: boolean;
@@ -137,6 +139,9 @@ export class PiVoiceSessionController {
   private bargeInAwaitingNewUtterance = false;
   private lastSubmittedText = "";
   private lastSubmittedAtMs = 0;
+  private pendingLatency?: { transcript: string; traceId: string };
+  private latencyTraceId?: string;
+  private latencyTextMarked = false;
 
   constructor(pi: PiExtensionAPI, options: PiVoiceControllerOptions = {}) {
     this.pi = pi;
@@ -149,6 +154,7 @@ export class PiVoiceSessionController {
 
     this.asrEngine = options.asrEngine;
     this.ttsEngine = options.ttsEngine;
+    this.bargeIn = options.bargeIn ?? "partial";
     this.playbackProfile = options.playbackProfile ?? "speakers";
     this.speakerProfile = options.speakerProfile ?? "default";
     this.voiceApproveTools = options.voiceApproveTools ?? false;
@@ -234,6 +240,7 @@ export class PiVoiceSessionController {
     }
     this.enabled = false;
     this.pttActive = false;
+    this.pendingLatency = undefined;
     this.clearCurrentSpeech();
     this.cancelActiveSpeech("voice_disabled");
     this.sendAudioControl("stop_mic");
@@ -289,6 +296,15 @@ export class PiVoiceSessionController {
     if (this.enabled && this.transport.isConnected()) this.sendSessionInit();
   }
 
+  setTurnStrategy(strategy: TurnStrategy): void {
+    this.turnManager.setStrategy(strategy);
+    this.refreshStatus();
+  }
+
+  setBargeIn(strategy: "partial" | "final"): void {
+    this.bargeIn = strategy;
+  }
+
   stopSpeaking(): void {
     this.speechMutedForReply = true;
     this.cancelActiveSpeech("user_stop_speaking");
@@ -331,9 +347,10 @@ export class PiVoiceSessionController {
         target !== "qwen3_asr" &&
         target !== "whisper_turbo" &&
         target !== "sensevoice" &&
+        target !== "x_asr" &&
         target !== "whisper_base"
       ) {
-        ctx.ui.notify("用法：/voice asr <qwen3_asr|whisper_turbo|sensevoice|whisper_base>", "warning");
+        ctx.ui.notify("用法：/voice asr <qwen3_asr|whisper_turbo|sensevoice|whisper_base|x_asr>", "warning");
         return;
       }
       this.setAsrEngine(target);
@@ -342,8 +359,8 @@ export class PiVoiceSessionController {
     }
     if (sub === "engine") {
       const target = (parts[1] ?? "").toLowerCase();
-      if (target !== "melo" && target !== "qwen3" && target !== "fast") {
-        ctx.ui.notify("用法：/voice engine <melo|qwen3|fast>", "warning");
+      if (target !== "melo" && target !== "qwen3" && target !== "qwen3_trt" && target !== "cosyvoice3" && target !== "fast") {
+        ctx.ui.notify("用法：/voice engine <melo|qwen3|qwen3_trt|cosyvoice3|fast>", "warning");
         return;
       }
       this.setTtsEngine(target);
@@ -391,10 +408,15 @@ export class PiVoiceSessionController {
     );
   }
 
-  onBeforeAgentStart(_event: PiBeforeAgentStartEvent, ctx: PiExtensionContext): PiBeforeAgentStartResult | void {
+  onBeforeAgentStart(event: PiBeforeAgentStartEvent, ctx: PiExtensionContext): PiBeforeAgentStartResult | void {
     this.ctx = ctx;
     if (!this.enabled) return;
 
+    if (this.pendingLatency && event.prompt === this.pendingLatency.transcript) {
+      this.latencyTraceId = this.pendingLatency.traceId;
+      this.latencyTextMarked = false;
+      this.pendingLatency = undefined;
+    }
     this.speechMutedForReply = false;
     this.prepareAssistantGeneration();
 
@@ -444,6 +466,7 @@ export class PiVoiceSessionController {
 
     this.activeAssistantRaw += delta;
     const segments = this.sentenceBuffer.pushDelta(delta);
+    this.markSpeakableText();
     for (const seg of segments) {
       this.dispatchTtsSegment(seg.sentenceIndex, seg.text, seg.charStart, seg.charEnd);
     }
@@ -452,6 +475,7 @@ export class PiVoiceSessionController {
   onToolExecutionEnd(event: PiToolExecutionEndEvent): void {
     const turnId = this.tracker.ids.turnId;
     if (!turnId) return;
+    this.markLatency("tool");
     this.history.recordToolExecution(turnId, {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -486,6 +510,7 @@ export class PiVoiceSessionController {
   onTurnEnd(event: PiTurnEndEvent, ctx: PiExtensionContext): void {
     this.ctx = ctx;
     if (!this.enabled) return;
+    if (event.outcome === "error") this.markLatency("error");
     if (event.outcome === "aborted") {
       this.sentenceBuffer.reset();
       return;
@@ -501,6 +526,8 @@ export class PiVoiceSessionController {
     } else {
       this.flushRemainingSpeech();
     }
+    this.markLatency(event.aborted ? "cancelled" : "finished");
+    this.latencyTraceId = undefined;
     this.refreshStatus();
   }
 
@@ -529,6 +556,7 @@ export class PiVoiceSessionController {
 
   private flushRemainingSpeech(): void {
     const trailing = this.sentenceBuffer.flush();
+    this.markSpeakableText();
     for (const seg of trailing) {
       this.dispatchTtsSegment(seg.sentenceIndex, seg.text, seg.charStart, seg.charEnd);
     }
@@ -566,6 +594,10 @@ export class PiVoiceSessionController {
         char_end: charEnd,
         generation_tag: this.activeGenerationTag,
         speaker_profile: this.speakerProfile,
+        ...(this.latencyTraceId ? {
+          trace_id: this.latencyTraceId,
+          intro_only: /^(嗯+|呃+|啊+|好的?|当然|明白了?|我看看|我来看一下|我来看看这个问题|okay|sure|um|uh)[\s\p{P}]*$/iu.test(text.trim()),
+        } : {}),
       },
     );
   }
@@ -591,6 +623,8 @@ export class PiVoiceSessionController {
   }
 
   private cancelActiveSpeech(reason: string): number {
+    this.markLatency("cancelled");
+    this.latencyTraceId = undefined;
     const heardChars = this.playbackCharIndex;
     const cancelled = this.tracker.cancelCurrentGeneration();
     if (cancelled && this.transport.isConnected()) {
@@ -653,7 +687,7 @@ export class PiVoiceSessionController {
       this.speechStartPtsMs = p.speech_start_pts_ms;
       this.bargeInTriggeredForCurrentSpeech = false;
       this.echoReference = this.assistantSpeaking || this.assistantDucked ? this.activeAssistantSpeakable : undefined;
-      if (this.assistantSpeaking && !this.assistantDucked) {
+      if (this.bargeIn === "partial" && this.assistantSpeaking && !this.assistantDucked) {
         this.assistantDucked = true;
         this.sendAudioControl("duck", 0.15);
       }
@@ -668,6 +702,7 @@ export class PiVoiceSessionController {
     }
 
     if (event.type === "asr.partial") {
+      if (this.bargeIn === "final") return;
       if (!this.inSpeech || this.bargeInTriggeredForCurrentSpeech || !(this.assistantSpeaking || this.assistantDucked)) return;
       const p = event.payload as EventPayloadMap["asr.partial"];
       const text = p.text.trim();
@@ -690,11 +725,13 @@ export class PiVoiceSessionController {
 
     if (event.type === "asr.final") {
       const p = event.payload as EventPayloadMap["asr.final"];
+      if (p.trace_id) this.markLatency("asr_received", p.trace_id);
       const finalText = p.text.trim();
       const echoReference = this.echoReference;
       const interruptedEarly = this.bargeInTriggeredForCurrentSpeech;
       this.clearCurrentSpeech();
       if (interruptedEarly && (!finalText || isPureStopCommand(finalText))) {
+        if (p.trace_id && finalText) this.markLatency("ignored", p.trace_id);
         this.finishLocalStop();
         return;
       }
@@ -707,6 +744,7 @@ export class PiVoiceSessionController {
       const speechDur = Math.max(0, p.audio_end_pts_ms - p.audio_start_pts_ms);
       if (!interruptedEarly && (echoReference !== undefined || this.assistantSpeaking || this.assistantDucked)) {
         if (this.isAssistantEcho(finalText, echoReference || this.activeAssistantSpeakable)) {
+          if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.assistantDucked = false;
           this.sendAudioControl("resume");
           this.refreshStatus();
@@ -724,6 +762,7 @@ export class PiVoiceSessionController {
           decision.event === "NOISE" ||
           decision.action === "resume_playback"
         ) {
+          if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.assistantDucked = false;
           this.sendAudioControl("resume");
           this.refreshStatus();
@@ -731,12 +770,13 @@ export class PiVoiceSessionController {
         }
         this.triggerBargeInInterrupt(decision.reason);
         if (isPureStopCommand(finalText)) {
+          if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.finishLocalStop();
           return;
         }
       }
 
-      this.submitFinalUserTranscript(finalText);
+      this.submitFinalUserTranscript(finalText, p.trace_id);
     }
   }
 
@@ -775,9 +815,25 @@ export class PiVoiceSessionController {
     this.refreshStatus();
   }
 
-  private submitFinalUserTranscript(transcript: string): void {
+  private markLatency(stage: EventPayloadMap["latency.mark"]["stage"], traceId = this.latencyTraceId): void {
+    if (!traceId) return;
+    this.transport.sendEvent(
+      "latency.mark",
+      { sessionId: this.tracker.ids.sessionId, turnId: this.tracker.ids.turnId },
+      { trace_id: traceId, stage },
+    );
+  }
+
+  private markSpeakableText(): void {
+    if (!this.latencyTraceId || this.latencyTextMarked || !this.sentenceBuffer.hasSpeakableText) return;
+    this.latencyTextMarked = true;
+    this.markLatency("llm_text");
+  }
+
+  private submitFinalUserTranscript(transcript: string, traceId?: string): void {
     const now = performance.now();
     if (transcript === this.lastSubmittedText && now - this.lastSubmittedAtMs < 600) {
+      if (traceId) this.markLatency("ignored", traceId);
       return;
     }
     this.lastSubmittedText = transcript;
@@ -787,9 +843,16 @@ export class PiVoiceSessionController {
     this.metrics.startTurn(newTurnId);
     this.metrics.mark(newTurnId, { speechEndMs: now, turnCommitMs: now });
     this.history.recordUserTurn(newTurnId, transcript);
-
     const streaming = this.ctx ? !this.ctx.isIdle() : false;
     const shouldSteer = streaming || this.bargeInAwaitingNewUtterance;
+    if (streaming && !this.bargeInAwaitingNewUtterance) {
+      this.latencyTraceId = traceId;
+      this.latencyTextMarked = false;
+    } else {
+      // A restarted prompt may be submitted before the interrupted run settles.
+      this.pendingLatency = traceId ? { transcript, traceId } : undefined;
+    }
+    if (traceId) this.markLatency("submitted", traceId);
     this.bargeInAwaitingNewUtterance = false;
 
     if (shouldSteer && streaming) {
@@ -808,6 +871,7 @@ export class PiVoiceSessionController {
         sample_rate: 16000,
         role: "controller",
         audio_mode: "local_device",
+        latency_trace_version: 1,
         playback_profile: this.playbackProfile,
         turn_strategy: this.turnManager.getStrategy(),
         ...(this.asrEngine === undefined ? {} : { asr_engine: this.asrEngine }),

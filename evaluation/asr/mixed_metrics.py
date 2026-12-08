@@ -39,6 +39,8 @@ def score_sample(row, reference, hypothesis, vocabulary):
         values["group"] = row["source_id"].rsplit("_", 1)[0]
     elif row.get("source") == "librispeech":
         values["group"] = row["source_id"].split("-", 1)[0]
+    elif row.get("source") == "recorded":
+        values["group"] = row["session_id"]
     elif row.get("speaker_id") is not None:
         values["group"] = str(row["speaker_id"])
     values["edits"] = values["units"] = 0

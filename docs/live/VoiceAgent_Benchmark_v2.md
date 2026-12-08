@@ -2,6 +2,8 @@
 
 > 最终设计版 · 2026-12-03。已按 [development@e49ee87](https://github.com/szaaaaaa/VoiceAgent/commit/e49ee873e4d9ee48e7b9cd75e781495a8deaf43e) 核对源码、现有数据和历史产物。首个交付是一次 ASR A/B，覆盖组件指标和真实 Pi 控制器的系统回归。第 13 节列出实施验收项。
 
+项目数据按 [数据目录规范](../../data/README.md) 分类存放。原始公开分片和归档进 `data/raw/`，自采录音和标注进 `data/recordings/`，固定评测语料和回环音频进 `data/eval_sets/`。独立报告用 `outputs/`，同一命令同时生成音频和报告时用 `data/eval_sets/<模块>/runs/`。实测记录中的路径指向已归档的文件。
+
 ## 1. 目标与架构
 
 **采用一套统一 Benchmark 框架，内部包含组件级专项评测、固定系统回归和候选组合评测。** 现阶段以方案 A（组件级算法 Benchmark）为主，复用方案 B 的静态交互测试作为系统回归，暂不建设方案 C 的动态多轮 Agent 任务评测框架。
@@ -68,7 +70,7 @@ flowchart TD
 现有复测入口（仓库已实现，不是拟议新 CLI）：
 
 ```powershell
-python -m evaluation.asr.replay_realtime --corpus <共享目录> --out <结果.json>
+python -m evaluation.asr.replay_realtime --corpus 'data/eval_sets/asr/asr-realtime-corpus' --out 'outputs/kernel-replay.json'
 $env:VOICE_AGENT_REPLAY_REPORT="1"
 npm test -- tests/ts/pi-voice.test.ts
 ```
@@ -523,19 +525,43 @@ $$
 
 **真实设备行为：** 测量耳机或扬声器播放、麦克风采集、缓冲残留、AEC、自触发及 GPU 负载。
 
+#### 个人语料采集
+
+双击录音启动脚本，或在仓库根目录运行下方第一行。请选择用途、麦克风和稳定的匿名说话人 ID。每次打开程序、切换用途或点击「新会话」时生成新的会话 ID。同一内容的改写用同一文本组，换用途后录新的表达。
+
+自采录音、校对标注和导出快照默认保存在 `data/recordings/personal-asr/`。其他录制项目可通过 `--root` 指定 `data/recordings/` 下的目录。实际路径显示在窗口底部。确认采用的评测快照将 WAV 和 `manifest.jsonl` 一起存放到 `data/eval_sets/` 中对应模块的目录。[数据存储规则](VoiceAgent_PRD.md#41-数据存储与防泄漏硬约束)
+
+1. 点击「开始录音」，说完后点「停止录音」。每次最长约 60 秒，停止后原始单声道 PCM16 WAV 会立即保存到当前数据目录的 `<用途>/audio/`。
+2. 回听波形上的录音，填写实际说出的文字。若本机 VoiceAgent 后端已在 `127.0.0.1:8765` 运行，可点击「本地 ASR 生成初稿」再修改。技术词可按出现顺序填写，重复出现也重复填写。
+3. 在波形上点击语音首尾位置并分别设为起点和尾点，或直接填写毫秒数。试听标注段后点击「确认校对并保存」。左栏可重新打开原始录音，撤回校对可将样本移出后续导出。
+4. 点击「导出已校对样本」，从当前用途生成独立快照，包含 `manifest.jsonl` 和 16 kHz 单声道 PCM16 WAV。程序会复制导出目录。训练与验证清单记录 `audio`、`reference`、原始哈希及会话和文本组，可作为微调数据准备的输入。具体模型所需的标签和长度由训练侧生成。
+
+选择「回归评测」录制的语料，可以传给 ASR A/B。示例中第二行读取已归档到 `data/eval_sets/asr/personal-regression` 的评测快照。
+
+2026-12-06 的自建直录快照包含同一说话人、8 个会话的 100 条已校对录音，其中 74 条中英混说用于 MER，26 条纯中文用于 CER。该批仅用于评测，原始的 `train-20261206-185305-395781` 导出也从本轮训练和选模清单中排除。当前会话数可用于观察差值，低于生成配对置信区间的 10 组下限。
+
+```powershell
+& .\scripts\record-dataset.cmd
+& .\.venv\Scripts\python.exe -m evaluation.runner --mode component --suite asr --baseline sensevoice --candidate x_asr --corpus 'data/eval_sets/asr/personal-regression' --out 'outputs/personal-asr-ab'
+```
+
+回归清单也可传给 Pi 软件回放的 `--reviewed`。界面采集的是普通发言，有句中停顿设计、播放重叠或多轮上下文的用例继续使用下方任务表。封存评测请遵循同一手册的清单审计和锁定流程。
+
+#### 按任务表录制
+
 `evaluation.end_to_end.import_recordings kit` 生成 24 个录制任务和对应的 TSV。录制每条任务的自然表达，把原始音频放入 `audio/`，用音频编辑器标记真实起点和尾点。`annotations.tsv` 的边界使用毫秒，句中停顿另填 `pause_start_ms` 和 `pause_end_ms`。`reference` 填实际说出的原文，`reviewed` 填 `yes`。每个收音会话填写稳定的 `speaker_id` 和 `session_id`。多声道文件使用从 0 开始的 `channel` 字段明确选择近端声道。导入会输出带原始文件 SHA-256 和人工复核锚点的 16 kHz 单声道 PCM16 清单。模板的任务属于回归，正式验收另用封存的任务与会话。
 
 有 `context_audio` 文件名的任务要另录能触发一段较长回答的开场问题，在 `context_reference` 填问题原文，多声道时填 `context_channel`。回放先让 Pi 回答开场问题，再播放单独录制的打断或附和。连续会话按 `turn_index` 编号，重叠用例由前一轮提供待播音频。
 
-正式真人技术录制任务保存在本地 `outputs/benchmark-v21/recording-holdout-v1/`，共有 60 张任务卡。24 条正常问答、12 条句中停顿、8 条打断后接话、8 条纯停止、8 条附和。表格已标为 `acceptance`，说话人和会话按实际录制填写。个人验收另选日期和会话，跨说话人验收另约未参与试点的说话人。任务卡只供录制，调参继续用 24 条试点任务。
+正式真人技术录制任务生成到 `data/recordings/technical-acceptance/`，共有 60 张任务卡。24 条正常问答、12 条句中停顿、8 条打断后接话、8 条纯停止、8 条附和。表格已标为 `acceptance`，说话人和会话按实际录制填写。个人验收另选日期和会话，跨说话人验收另约未参与试点的说话人。任务卡只供录制，调参继续用 24 条试点任务。
 
-连续会话另用 `outputs/benchmark-v21/conversation-holdout-v1/` 的 20 组任务卡，每组五轮。表格已排好 `session_id` 和 `turn_index`，一位说话人记录一组的全部五轮。把每轮用户声道独立保存到卡片指定文件，再按试点规则填写转写和尾点。打断和附和使用前一轮助手的播放作为上下文，无需再填单独的 `context_audio`。
+连续会话任务生成到 `data/recordings/conversation-acceptance/`，共 20 组，每组五轮。表格已排好 `session_id` 和 `turn_index`，一位说话人记录一组的全部五轮。把每轮用户声道独立保存到卡片指定文件，再按试点规则填写转写和尾点。打断和附和使用前一轮助手的播放作为上下文，无需再填单独的 `context_audio`。
 
 ```powershell
-& $py -m evaluation.end_to_end.import_recordings kit --out 'outputs/recording-kit'
-& $py -m evaluation.end_to_end.import_recordings kit --suite technical-acceptance --out 'outputs/recording-holdout'
-& $py -m evaluation.end_to_end.import_recordings kit --suite conversation-acceptance --out 'outputs/conversation-holdout'
-& $py -m evaluation.end_to_end.import_recordings import --annotations 'outputs/recording-kit/annotations.tsv' --out 'outputs/recorded-pilot'
+& $py -m evaluation.end_to_end.import_recordings kit --out 'data/recordings/pilot'
+& $py -m evaluation.end_to_end.import_recordings kit --suite technical-acceptance --out 'data/recordings/technical-acceptance'
+& $py -m evaluation.end_to_end.import_recordings kit --suite conversation-acceptance --out 'data/recordings/conversation-acceptance'
+& $py -m evaluation.end_to_end.import_recordings import --annotations 'data/recordings/pilot/annotations.tsv' --out 'data/eval_sets/system/recorded-pilot'
 ```
 
 导入只在全部录音和标注通过校验后发布结果目录。补齐遗漏的 WAV 或标注后，可用相同的输出路径重试。已成功导入的目录保留原样。
@@ -611,8 +637,8 @@ text_001
 验收锁保存代码、数据清单和政策的 SHA-256，以及冻结的两套模型配置。运行正式时延或行为判定前通过 `--acceptance-lock` 验证这些信息，结束后再次校验。模型权重与运行配置仍由各次报告记录。命令中的路径对应本地准备完成的清单。
 
 ```powershell
-& $py -m evaluation.acceptance --reviewed 'outputs/acceptance/manifest.jsonl' --used 'outputs/regression/manifest.jsonl' --policy 'outputs/acceptance/policy.json' --baseline whisper_turbo:melo --candidate qwen3_asr:melo --mode cross-speaker --out 'outputs/acceptance/lock.json'
-& $py -m evaluation.runner --mode system --suite core --split acceptance --reviewed 'outputs/acceptance/manifest.jsonl' --timing-policy 'outputs/acceptance/policy.json' --acceptance-lock 'outputs/acceptance/lock.json' --baseline whisper_turbo:melo --candidate qwen3_asr:melo --out 'outputs/acceptance-result'
+& $py -m evaluation.acceptance --reviewed 'data/eval_sets/system/acceptance/manifest.jsonl' --used 'data/eval_sets/system/regression/manifest.jsonl' --policy 'outputs/acceptance/policy.json' --baseline whisper_turbo:melo --candidate qwen3_asr:melo --mode cross-speaker --out 'outputs/acceptance/lock.json'
+& $py -m evaluation.runner --mode system --suite core --split acceptance --reviewed 'data/eval_sets/system/acceptance/manifest.jsonl' --timing-policy 'outputs/acceptance/policy.json' --acceptance-lock 'outputs/acceptance/lock.json' --baseline whisper_turbo:melo --candidate qwen3_asr:melo --out 'data/eval_sets/system/runs/acceptance-result'
 ```
 
 ## 9. 可重复运行的回放协议
@@ -861,8 +887,8 @@ pp 为百分点。显存绝对上限取决于操作系统和其他 GPU 进程；
 冻结后先生成发布验收清单。预检核对代码、策略、留出清单及其音频的哈希，用评分器的校验检查门槛、真机任务分组和留出集登记，再列出需提交的报告。整个过程只读取本地文件。
 
 ```powershell
-& $py -m evaluation.acceptance_report --lock 'outputs/acceptance/lock.json' --policy 'outputs/acceptance/policy.json' --preflight 'outputs/acceptance/manifest.jsonl' --out 'outputs/acceptance/preflight.json'
-& $py -m evaluation.acceptance_report --lock 'outputs/acceptance/lock.json' --policy 'outputs/acceptance/policy.json' --system 'outputs/acceptance-result/comparison.json' --hardware 'outputs/device/paired.json' --stability 'outputs/device/stability-result.json' --out 'outputs/acceptance/release.json'
+& $py -m evaluation.acceptance_report --lock 'outputs/acceptance/lock.json' --policy 'outputs/acceptance/policy.json' --preflight 'data/eval_sets/system/acceptance/manifest.jsonl' --out 'outputs/acceptance/preflight.json'
+& $py -m evaluation.acceptance_report --lock 'outputs/acceptance/lock.json' --policy 'outputs/acceptance/policy.json' --system 'data/eval_sets/system/runs/acceptance-result/comparison.json' --hardware 'outputs/device/paired.json' --stability 'outputs/device/stability-result.json' --out 'outputs/acceptance/release.json'
 ```
 
 ## 12. 前后对比报告示例
@@ -948,9 +974,9 @@ pp 为百分点。显存绝对上限取决于操作系统和其他 GPU 进程；
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
-& $py -m evaluation.asr.qwen3_benchmark --corpus outputs/qwen3-asr-technical-v1 --engine whisper_base --out outputs/benchmark-pilot/asr-base.json
-& $py -m evaluation.asr.qwen3_benchmark --corpus outputs/qwen3-asr-technical-v1 --engine qwen3_asr --baseline outputs/benchmark-pilot/asr-base.json --out outputs/benchmark-pilot/asr-candidate.json
-& $py -m evaluation.asr.replay_realtime --asr-engine whisper_base --out outputs/benchmark-pilot/kernel-replay.json
+& $py -m evaluation.asr.qwen3_benchmark --corpus data/eval_sets/asr/qwen3-asr-technical-v1 --engine whisper_base --out outputs/benchmark-pilot/asr-base.json
+& $py -m evaluation.asr.qwen3_benchmark --corpus data/eval_sets/asr/qwen3-asr-technical-v1 --engine qwen3_asr --baseline outputs/benchmark-pilot/asr-base.json --out outputs/benchmark-pilot/asr-candidate.json
+& $py -m evaluation.asr.replay_realtime --corpus data/eval_sets/asr/asr-realtime-corpus --asr-engine whisper_base --out outputs/benchmark-pilot/kernel-replay.json
 npm test -- tests/ts/pi-voice.test.ts
 ```
 
@@ -962,10 +988,10 @@ npm test -- tests/ts/pi-voice.test.ts
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
-& $py -m evaluation.runner --mode component --suite asr --baseline whisper_base --candidate qwen3_asr --corpus outputs/qwen3-asr-technical-v1 --corpus outputs/qwen3-asr-public-v2 --out outputs/benchmark-asr-ab
-& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out outputs/benchmark-system-ab
-& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out outputs/benchmark-tts-ab
-& $py -m evaluation.runner --mode combination --suite core --baseline whisper_base:melo --candidate whisper_turbo:qwen3 --out outputs/benchmark-2x2
+& $py -m evaluation.runner --mode component --suite asr --baseline whisper_base --candidate qwen3_asr --corpus data/eval_sets/asr/qwen3-asr-technical-v1 --corpus data/eval_sets/asr/qwen3-asr-public-v2 --out outputs/benchmark-asr-ab
+& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out data/eval_sets/system/runs/benchmark-system-ab
+& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out data/eval_sets/tts/runs/benchmark-tts-ab
+& $py -m evaluation.runner --mode combination --suite core --baseline whisper_base:melo --candidate whisper_turbo:qwen3 --out data/eval_sets/system/runs/benchmark-2x2
 & $py -m evaluation.runner --mode compare --suite core --baseline 'outputs/before/report.json' --candidate 'outputs/after/report.json' --out outputs/benchmark-code-ab
 ```
 
@@ -977,12 +1003,13 @@ ASR 组件对照会在输出目录写 `comparison.json`。它按 `--corpus` 分�
 
 ```powershell
 $prompts = Get-Content -Encoding utf8 'evaluation/end_to_end/conversation_prompts.tsv'
-$prompts[0..21] | Set-Content -Encoding utf8 'outputs/conversation-prompts-01-05.tsv'
-@($prompts[0]) + $prompts[22..56] | Set-Content -Encoding utf8 'outputs/conversation-prompts-06-12.tsv'
-& $py -m evaluation.tts.benchmark synthesize --engine qwen3 --prompts 'outputs/conversation-prompts-01-05.tsv' --out 'outputs/conversation-qwen3-01-05'
-& $py -m evaluation.tts.benchmark synthesize --engine qwen3 --prompts 'outputs/conversation-prompts-06-12.tsv' --out 'outputs/conversation-qwen3-06-12'
-& $py -m evaluation.end_to_end.build_conversations --synthesis 'outputs/conversation-qwen3-01-05' --synthesis 'outputs/conversation-qwen3-06-12' --out 'outputs/voice-agent-conversations-v2'
-& $py -m evaluation.runner --mode system --suite core --baseline whisper_turbo:melo --candidate qwen3_asr:melo --reviewed 'outputs/voice-agent-conversations-v2/manifest.jsonl' --out 'outputs/conversation-system-ab-12'
+New-Item -ItemType Directory -Force -Path 'data/eval_sets/system' | Out-Null
+$prompts[0..21] | Set-Content -Encoding utf8 'data/eval_sets/system/conversation-prompts-01-05.tsv'
+@($prompts[0]) + $prompts[22..56] | Set-Content -Encoding utf8 'data/eval_sets/system/conversation-prompts-06-12.tsv'
+& $py -m evaluation.tts.benchmark synthesize --engine qwen3 --prompts 'data/eval_sets/system/conversation-prompts-01-05.tsv' --out 'data/eval_sets/system/conversation-qwen3-01-05'
+& $py -m evaluation.tts.benchmark synthesize --engine qwen3 --prompts 'data/eval_sets/system/conversation-prompts-06-12.tsv' --out 'data/eval_sets/system/conversation-qwen3-06-12'
+& $py -m evaluation.end_to_end.build_conversations --synthesis 'data/eval_sets/system/conversation-qwen3-01-05' --synthesis 'data/eval_sets/system/conversation-qwen3-06-12' --out 'data/eval_sets/system/voice-agent-conversations-v2'
+& $py -m evaluation.runner --mode system --suite core --baseline whisper_turbo:melo --candidate qwen3_asr:melo --reviewed 'data/eval_sets/system/voice-agent-conversations-v2/manifest.jsonl' --out 'data/eval_sets/system/runs/conversation-system-ab-12'
 ```
 
 已有前五个会话的合成产物时，直接使用该目录作为第一个 `--synthesis`，复用原 WAV。构建器要求各批次的模型来源相同，清单为每轮保留对应的源音频和合成清单哈希。本地冻结的 v2 清单 SHA-256 为 `4d19c49469af5f3258744accdda93a6d6d37cc6fc7c97e6c2f3a16258a2179d7`，含 29 轮普通响应、15 轮打断后接话、6 轮附和和 6 轮纯停止。
@@ -1029,9 +1056,9 @@ TTS 首版固定文本由项目提供，使用独立进程中的 Whisper Turbo �
 `evaluation.tts.panel export` 按 `listening.tsv` 为 60 个文本各准备两条音频，统一导出为 24 kHz 单声道 PCM16。三位听评者各自获得随机顺序、独立 A/B 映射的目录。只发对应的 `listener-XX`，由听评者对自然度、发音和断句分别打 1–5 分，并填整体偏好 `a`、`b` 或 `tie`。`evaluation.tts.panel score --key ... --out ... <各评分表>` 校验每人完成全部样本，计算配对分差和同时重采样听评者与文本组的 95% 区间。模型映射 `key.json` 由组织者保管。
 
 ```powershell
-& $py -m evaluation.tts.build_seed_prompts --standard 'outputs/seed/meta.lst' --hard 'outputs/seed/hardcase.lst' --out 'outputs/tts-seed-suites-v1'
-& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --prompts 'outputs/tts-seed-suites-v1/regression.tsv' --out 'outputs/tts-seed-ab'
-& $py -m evaluation.tts.panel export --baseline 'outputs/tts-seed-ab/1-melo' --candidate 'outputs/tts-seed-ab/2-qwen3' --selection 'outputs/tts-seed-suites-v1/listening.tsv' --out 'outputs/tts-panel'
+& $py -m evaluation.tts.build_seed_prompts --standard 'data/raw/seed-tts-eval/meta.lst' --hard 'data/raw/seed-tts-eval/hardcase.lst' --out 'data/eval_sets/tts/tts-seed-suites-v1'
+& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --prompts 'data/eval_sets/tts/tts-seed-suites-v1/regression.tsv' --out 'data/eval_sets/tts/runs/tts-seed-ab'
+& $py -m evaluation.tts.panel export --baseline 'data/eval_sets/tts/runs/tts-seed-ab/1-melo' --candidate 'data/eval_sets/tts/runs/tts-seed-ab/2-qwen3' --selection 'data/eval_sets/tts/tts-seed-suites-v1/listening.tsv' --out 'data/eval_sets/tts/tts-panel'
 ```
 
 正式技术盲听可以单独冻结。`policy.json` 的 `listening` 声明至少 3 位听评者、60 个独立文本组，以及自然度 MOS 的主门槛。自然度沿用第 11 节的 0.2 分最小改善和最大允许退化。导出时匹配两份合成清单与锁，评分时核对留出文本和组织者保管的原始 WAV。请把各自的 `listener-XX` 目录交给听评者，组织者保留原始目录和内部映射，回收填写后的评分表。
@@ -1047,8 +1074,8 @@ TTS 首版固定文本由项目提供，使用独立进程中的 Whisper Turbo �
 ```
 
 ```powershell
-$suite = 'outputs/tts-seed-suites-v2'
-$root = 'outputs/tts-held-out-technical'
+$suite = 'data/eval_sets/tts/tts-seed-suites-v2'
+$root = 'data/eval_sets/tts/tts-held-out-technical'
 $selection = "$suite/held-out-technical.tsv"
 & $py -m evaluation.acceptance --baseline whisper_turbo:melo --candidate whisper_turbo:qwen3 --policy "$root/policy.json" --tts-held-out $selection --tts-used "$suite/expanded-regression.tsv" --tts-used "$suite/listening.tsv" --out "$root/lock.json"
 & $py -m evaluation.tts.benchmark synthesize --engine melo --prompts $selection --out "$root/melo" --acceptance-lock "$root/lock.json" --side baseline
@@ -1059,7 +1086,7 @@ $selection = "$suite/held-out-technical.tsv"
 
 运行前把策略保存为 `$root/policy.json`。`$completedSheets` 是三份完整评分表的路径数组。报告保留锁、盲听包和评分表的哈希，并单独给出发音、断句及偏好结果。
 
-本地 `outputs/benchmark-v21/tts-held-out-technical-v1/listening-instructions.md` 是可随各听评目录发放的统一评分说明。
+历史运行的评分说明保存在 `data/eval_sets/tts/tts-held-out-technical-v1/listening-instructions.md`，可随各听评目录发放。新听评包按上面的命令生成到 `data/eval_sets/tts/`。
 
 Seed 官方评分报告可用 `evaluation.tts.seed_score --compare <基线报告> <候选报告> --out <配对报告>` 比较。配对时校验权重、输入与目标文本，按来源分层并按文本组重采样。逐句平均 CER 与项目评分器的语料 CER 分别保留。
 
@@ -1069,20 +1096,26 @@ Seed 官方评分报告可用 `evaluation.tts.seed_score --compare <基线报告
 
 扩充固定清单时，可用 `evaluation.tts.seed_score --prompts <完整清单> --part <合成目录> <评分报告> --part <新增批次合成目录> <新增批次评分报告> --out <汇总报告>` 复用已评的音频。合并时逐条核对目标文本、分组、WAV 和评分来源哈希，要求全部覆盖且批次互不重复。合并报告只汇总可懂度。TTFA 和 RTF 保留在对应的实测批次。固定 Whisper 评分的配对报告另给出技术词逐次召回、误报次数及配对区间，结果仍需与人工发音评分互证。
 
-ASCEND 真人混说回归集可从[固定版本的官方验证分片](https://huggingface.co/datasets/CAiRE/ASCEND/resolve/737e9800ae31be9932ba8464c80366559bd28424/main/validation-00000-of-00001.parquet)重建。下载完成后运行 `python -m evaluation.asr.build_ascend_corpus --parquet <file>`，需要本地 PyArrow。当前筛选得到 137 条、3 名说话人。构建后可在 ASR 命令中另加 `--corpus outputs/ascend-zh-mixed-v1`。
+ASCEND 真人混说回归集可从[固定版本的官方验证分片](https://huggingface.co/datasets/CAiRE/ASCEND/resolve/737e9800ae31be9932ba8464c80366559bd28424/main/validation-00000-of-00001.parquet)重建。将分片存入 `data/raw/ascend/`，用 `--out` 指定生成目录。构建需要 PyArrow，当前筛选得到 137 条、3 名说话人。ASR 命令的 `--corpus` 指向生成目录。
 
-公开 ASR 留出集使用[同版本的官方测试分片](https://huggingface.co/datasets/CAiRE/ASCEND/resolve/737e9800ae31be9932ba8464c80366559bd28424/main/test-00000-of-00001.parquet)。用 `python -m evaluation.asr.build_ascend_corpus --split test --parquet <file>` 重建到 `outputs/ascend-zh-mixed-held-out-v1`。在 316 条合格录音中，按原始 ID 的固定哈希从两名留出说话人各取 100 条。构建时检查说话人、规范化文本和音频哈希与验证分片的重叠。留出清单封存给已冻结的候选。两名说话人限制了跨人的结论，ASR 留出结果需与自采技术语音分开报告。
+公开 ASR 留出集使用[同版本的官方测试分片](https://huggingface.co/datasets/CAiRE/ASCEND/resolve/737e9800ae31be9932ba8464c80366559bd28424/main/test-00000-of-00001.parquet)，也存入 `data/raw/ascend/`。在 316 条合格录音中，按原始 ID 的固定哈希从两名留出说话人各取 100 条。构建时检查说话人、规范化文本和音频哈希与验证分片的重叠。留出清单封存给已冻结的候选。两名说话人限制了跨人的结论，ASR 留出结果需与自采技术语音分开报告。
+
+```powershell
+$ascend = 'data/raw/ascend'
+$asrData = 'data/eval_sets/asr'
+& $py -m evaluation.asr.build_ascend_corpus --parquet "$ascend/validation-00000-of-00001.parquet" --out "$asrData/ascend-zh-mixed-v1"
+& $py -m evaluation.asr.build_ascend_corpus --split test --parquet "$ascend/test-00000-of-00001.parquet" --regression "$asrData/ascend-zh-mixed-v1" --out "$asrData/ascend-zh-mixed-held-out-v1"
+```
 
 将 200 条留出与 8 份已用清单复核，未发现规范化文本、音频指纹、原始 WAV 文件名或 ASCEND 说话人重复。ASCEND 的行号在每个官方分片内计数，`session_id` 是录音中的阶段序号。复核时以分片加行号定位条目，以说话人加阶段分组，并用原 WAV 文件名校验片段。公开字段不足以证明对话搭档隔离，模型预训练来源仍未知。报告位于 `outputs/benchmark-v21/asr-ab/ascend-test-200-audit.json`。[官方生成脚本](https://huggingface.co/datasets/CAiRE/ASCEND/discussions/3/files) · [ASCEND 论文](https://aclanthology.org/2022.lrec-1.788/)
 
 以下命令重建审计报告。新增参与调参的语料时，用额外的 `--used` 登记其清单。
 
 ```powershell
-$root = 'outputs/benchmark-v21'
-$datasets = 'ascend-zh-mixed-v1','qwen3-asr-technical-v1','qwen3-asr-public-v2','voice-agent-system-70-zh-v1',
-            'voice-agent-conversations-v2','humdial-cn-regression-v1','full-duplex-v15-pi-v1','voice-agent-controlled-v1'
-$used = foreach ($dataset in $datasets) { '--used'; "outputs/$dataset/manifest.jsonl" }
-& $py -m evaluation.asr.audit_ascend_holdout --held-out 'outputs/ascend-zh-mixed-held-out-v1' --validation-shard "$root/ascend-validation.parquet" --test-shard "$root/ascend-test.parquet" @used --out 'outputs/ascend-holdout-audit.json'
+$datasets = 'asr/ascend-zh-mixed-v1','asr/qwen3-asr-technical-v1','asr/qwen3-asr-public-v2','system/voice-agent-system-70-zh-v1',
+            'system/voice-agent-conversations-v2','system/humdial-cn-regression-v1','system/full-duplex-v15-pi-v1','system/voice-agent-controlled-v1'
+$used = foreach ($dataset in $datasets) { '--used'; "data/eval_sets/$dataset/manifest.jsonl" }
+& $py -m evaluation.asr.audit_ascend_holdout --held-out 'data/eval_sets/asr/ascend-zh-mixed-held-out-v1' --validation-shard 'data/raw/ascend/validation-00000-of-00001.parquet' --test-shard 'data/raw/ascend/test-00000-of-00001.parquet' @used --out 'outputs/ascend-holdout-audit.json'
 ```
 
 ASR 组件验收使用已冻结的 `asr` 策略。`minimum_groups` 指有可评估混说样本的说话人数。ASR、系统时延与行为、Pareto 筛选和硬件回环的配对百分位 Bootstrap 至少需要 10 个独立组，策略可以提高最低组数。低于 10 组时保留点估计并将区间置空，依赖该区间的门禁判为证据不足。
@@ -1098,7 +1131,7 @@ ASR 组件验收使用已冻结的 `asr` 策略。`minimum_groups` 指有可评�
 下列命令保留两名 ASCEND 说话人的可复现对照。其正式判定为 `insufficient_evidence`。
 
 ```powershell
-$corpus = 'outputs/ascend-zh-mixed-held-out-v1'
+$corpus = 'data/eval_sets/asr/ascend-zh-mixed-held-out-v1'
 $audit = 'outputs/ascend-holdout-audit.json'
 $policy = 'outputs/acceptance/asr-policy.json'
 $lock = 'outputs/acceptance/asr-lock.json'
@@ -1111,8 +1144,8 @@ $lock = 'outputs/acceptance/asr-lock.json'
 下载 HumDial 官方归档后，使用以下命令重建清单并回放。生成器先校验官方归档的 SHA-256。回放按用例和内容哈希配对。该版本的 `manifest.jsonl` 的 SHA-256 是 `ec5d11e7504b3a72b881476b72e590f063549aa305fffde8bd4a969d7e233172`。
 
 ```powershell
-& $py -m evaluation.end_to_end.build_humdial_corpus --zip 'outputs/benchmark-v21/Humdial-Track2-Test.zip'
-& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --reviewed 'outputs/humdial-cn-regression-v1/manifest.jsonl' --out outputs/benchmark-humdial-ab
+& $py -m evaluation.end_to_end.build_humdial_corpus --zip 'data/raw/humdial/Humdial-Track2-Test.zip' --out 'data/eval_sets/system/humdial-cn-regression-v1'
+& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --reviewed 'data/eval_sets/system/humdial-cn-regression-v1/manifest.jsonl' --out data/eval_sets/system/runs/benchmark-humdial-ab
 ```
 
 有了上述 HumDial 清单和已冻结的技术语音后，可以重建 40 个可控用例。24 个停顿用例由三条原录音各衍生八档间隔。12 个 VAD 用例由四条技术录音各衍生干净、衰减 20 dB 及标称 5 dB SNR 加噪版本，另有 4 个纯噪声对照。报告以原录音分组，分开统计内部提前判停、提前提交和提前首音。噪声暴露包含回放首尾静音。
@@ -1120,27 +1153,27 @@ $lock = 'outputs/acceptance/asr-lock.json'
 真实背景人声专项复用已冻结的 AISHELL-1 切片。六条技术问句各有干净、混入另一名普通话说话人（目标声高 5 dB）和仅背景语音三种版本。三种版本共享目标录制组，并保存两路原始 WAV 的哈希。目标起止点按干净音源确定，背景单独播放时预期不提交。这组固定数字混音用于工程回归。
 
 ```powershell
-& $py -m evaluation.end_to_end.build_background_speech --out outputs/voice-agent-background-speech-v1
-& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_turbo --tts melo --reviewed 'outputs/voice-agent-background-speech-v1/manifest.jsonl' --out outputs/benchmark-v21/background-speech-pi
+& $py -m evaluation.end_to_end.build_background_speech --technical data/eval_sets/asr/qwen3-asr-technical-v1 --public data/eval_sets/asr/qwen3-asr-public-v2 --out data/eval_sets/system/voice-agent-background-speech-v1
+& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_turbo --tts melo --reviewed 'data/eval_sets/system/voice-agent-background-speech-v1/manifest.jsonl' --out data/eval_sets/system/runs/background-speech-pi
 ```
 
 ```powershell
-& $py -m evaluation.end_to_end.build_controlled_corpus --out outputs/voice-agent-controlled-v1
-& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_base --tts melo --reviewed 'outputs/voice-agent-controlled-v1/manifest.jsonl' --out outputs/controlled-baseline
+& $py -m evaluation.end_to_end.build_controlled_corpus --humdial data/eval_sets/system/humdial-cn-regression-v1/manifest.jsonl --technical data/eval_sets/asr/qwen3-asr-technical-v1 --out data/eval_sets/system/voice-agent-controlled-v1
+& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_base --tts melo --reviewed 'data/eval_sets/system/voice-agent-controlled-v1/manifest.jsonl' --out data/eval_sets/system/runs/controlled-baseline
 ```
 
 用三套已冻结的本地语音、清单和 HumDial 原归档组装 70 个单场景。此版清单 SHA-256 为 `3d624d2b01fb55af673b861846b58fec35e1cdba3354875790fdc59c91b088b4`。备齐上述本地素材后，按以下命令重建数据集并比较引擎。
 
 ```powershell
-& $py -m evaluation.end_to_end.build_system_corpus --humdial-zip 'outputs/benchmark-v21/Humdial-Track2-Test.zip'
-& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --reviewed 'outputs/voice-agent-system-70-zh-v1/manifest.jsonl' --out 'outputs/system-70-asr-ab'
+& $py -m evaluation.end_to_end.build_system_corpus --humdial-zip 'data/raw/humdial/Humdial-Track2-Test.zip' --technical data/eval_sets/asr/qwen3-asr-technical-v1 --ascend data/eval_sets/asr/ascend-zh-mixed-v1 --controlled data/eval_sets/system/voice-agent-controlled-v1/manifest.jsonl --out data/eval_sets/system/voice-agent-system-70-zh-v1
+& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --reviewed 'data/eval_sets/system/voice-agent-system-70-zh-v1/manifest.jsonl' --out 'data/eval_sets/system/runs/system-70-asr-ab'
 ```
 
 从公开镜像保存 `user_interruption.zip`、`user_backchannel.zip` 和 `talking_to_other.zip` 后，以下命令建立英文补充集。`--language en` 固定这一批的 Whisper 识别语言；背景语音与中国用户技术问答仍分别报告。
 
 ```powershell
-& $py -m evaluation.end_to_end.build_full_duplex_corpus --archives 'outputs/benchmark-v21/full-duplex-v15' --out 'outputs/full-duplex-v15-pi-v1'
-& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_base --tts melo --language en --reviewed 'outputs/full-duplex-v15-pi-v1/manifest.jsonl' --out outputs/full-duplex-base
+& $py -m evaluation.end_to_end.build_full_duplex_corpus --archives 'data/raw/full-duplex-v15' --out 'data/eval_sets/system/full-duplex-v15-pi-v1'
+& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_base --tts melo --language en --reviewed 'data/eval_sets/system/full-duplex-v15-pi-v1/manifest.jsonl' --out data/eval_sets/system/runs/full-duplex-base
 node node_modules/vite-node/vite-node.mjs --config vitest.config.ts evaluation/end_to_end/speculative_replay.ts outputs/speculative-controller.json
 ```
 
@@ -1181,17 +1214,17 @@ HumDial 的 15 个用例中，固定 Melo 时，两套 Whisper 配置均为 0／
 
 新增 28 条的首包 P50 为 0.86 → 42.64 秒，P95 为 5.98 → 111.39 秒，RTF P50 为 0.157 → 5.559。该批次经历任务暂停，相关读数按原批次保留。另在连续测试窗口依次复跑 encoder 缓存和 database 超时两条固定文本，首包 P50 为 1.57 → 31.58 秒，确认了慢下来的方向。可懂度配对涵盖全部 130 条。
 
-180 条公开 Seed 留出已完成固定 Paraformer CPU 配对评分。Melo → Qwen3 的逐句平均 CER 为 11.82% → 3.70%，差值 −8.12 个百分点（95% 区间 −9.68 至 −6.66），达到 2 个百分点的预登记改善门槛。常规中文为 9.27% → 1.53%，绕口令为 20.03% → 6.66%，重复词为 13.81% → 9.45%。评分与候选合成重叠进行，同一 CPU 评分器最多并行三个候选批次，合并前逐条与锁定合成清单核对。该批次耗时读数含 CPU 评分并发负载。配对报告见 `outputs/benchmark-v21/tts-held-out-seed-v1/seed-paired-cpu.json`。
+180 条公开 Seed 留出已完成固定 Paraformer CPU 配对评分。Melo → Qwen3 的逐句平均 CER 为 11.82% → 3.70%，差值 −8.12 个百分点（95% 区间 −9.68 至 −6.66），达到 2 个百分点的预登记改善门槛。常规中文为 9.27% → 1.53%，绕口令为 20.03% → 6.66%，重复词为 13.81% → 9.45%。评分与候选合成重叠进行，同一 CPU 评分器最多并行三个候选批次，合并前逐条与锁定合成清单核对。该批次耗时读数含 CPU 评分并发负载。配对报告见 `data/eval_sets/tts/tts-held-out-seed-v1/seed-paired-cpu.json`。
 
-冻结的 60 条技术留出已用 Melo 和 Qwen3 各合成一次。合成首包 P50 为 2.21 → 39.33 秒，P95 为 5.28 → 54.07 秒。固定 Seed Paraformer 的逐句平均 CER 为 21.18% → 12.48%，配对差 −8.70 个百分点（95% 区间 −12.09 至 −5.01）。数字与标识符子集的区间跨零，报告见 `outputs/benchmark-v21/tts-held-out-technical-v1/seed-paired.json`。
+冻结的 60 条技术留出已用 Melo 和 Qwen3 各合成一次。合成首包 P50 为 2.21 → 39.33 秒，P95 为 5.28 → 54.07 秒。固定 Seed Paraformer 的逐句平均 CER 为 21.18% → 12.48%，配对差 −8.70 个百分点（95% 区间 −12.09 至 −5.01）。数字与标识符子集的区间跨零，报告见 `data/eval_sets/tts/tts-held-out-technical-v1/seed-paired.json`。
 
-同一轮技术留出的 60 个文本组对应首包 P50 差值 +37.12 秒（95% 区间 +26.01 至 +41.92），P95 差值 +48.78 秒（+45.99 至 +51.74）。RTF P50 为 0.362 → 2.750。10 条长技术解释的首包 P50 为 5.17 → 52.82 秒，RTF P50 为 0.361 → 2.705。由固定文本合成清单复算，报告见 `outputs/benchmark-v21/tts-held-out-technical-v1/timing-paired.json`。本组与公开 Seed 并发评分批次分别计时。
+同一轮技术留出的 60 个文本组对应首包 P50 差值 +37.12 秒（95% 区间 +26.01 至 +41.92），P95 差值 +48.78 秒（+45.99 至 +51.74）。RTF P50 为 0.362 → 2.750。10 条长技术解释的首包 P50 为 5.17 → 52.82 秒，RTF P50 为 0.361 → 2.705。由固定文本合成清单复算，报告见 `data/eval_sets/tts/tts-held-out-technical-v1/timing-paired.json`。本组与公开 Seed 并发评分批次分别计时。
 
-独占复测预先选定模型结构、数字与长解释各 2 条，按 Melo → Qwen3、Qwen3 → Melo 运行四个独立进程。按 Melo → Qwen3 方向汇报，两轮首包 P50 分别为 2.51 → 47.18 秒和 1.08 → 29.49 秒。合并后 P50 为 2.13 → 44.94 秒，RTF P50 为 0.173 → 2.764。两种运行顺序均观察到候选延迟退化。12 次配对来自 6 个不同文本，区间按文本组计算。原始合成清单、功耗模式、轮次前后设备读数与配对结果见 `outputs/benchmark-v21/tts-isolated-timing-v1/`。
+独占复测预先选定模型结构、数字与长解释各 2 条，按 Melo → Qwen3、Qwen3 → Melo 运行四个独立进程。按 Melo → Qwen3 方向汇报，两轮首包 P50 分别为 2.51 → 47.18 秒和 1.08 → 29.49 秒。合并后 P50 为 2.13 → 44.94 秒，RTF P50 为 0.173 → 2.764。两种运行顺序均观察到候选延迟退化。12 次配对来自 6 个不同文本，区间按文本组计算。原始合成清单、功耗模式、轮次前后设备读数与配对结果见 `data/eval_sets/tts/runs/tts-isolated-timing-v1/`。
 
-Pi 流式冒烟用同一条语音输入、Whisper Turbo 和 15 个文本增量，Melo 和 Qwen3 均完整播完 3 段。首个文本增量到首段软件可听音频为 0.82 → 11.19 秒，最长段间可听间隔为 0.29 → 24.42 秒。此处只有一个配对用例，报告见 `outputs/benchmark-v21/tts-streamed-pi-v2/paired.json`。
+Pi 流式冒烟用同一条语音输入、Whisper Turbo 和 15 个文本增量，Melo 和 Qwen3 均完整播完 3 段。首个文本增量到首段软件可听音频为 0.82 → 11.19 秒，最长段间可听间隔为 0.29 → 24.42 秒。此处只有一个配对用例，报告见 `data/eval_sets/system/runs/tts-streamed-pi-v2/paired.json`。
 
-`outputs/benchmark-v21/tts-held-out-technical-v1/panel/listening/` 有 3 份匿名听评目录，每份 60 对音频、评分表和说明。组织者保留 `panel/key.json`。真人听评分数尚未收集。
+`data/eval_sets/tts/tts-held-out-technical-v1/panel/listening/` 有 3 份匿名听评目录，每份 60 对音频、评分表和说明。组织者保留 `panel/key.json`。真人听评分数尚未收集。
 
 配置入口用两条相同的合成技术问句验证。固定 Whisper base 与 Melo，只将正常判停超时由 420 ms 改为 600 ms。两组均通过 2／2，提交 P50 由 465 ms 增至 648 ms，软件首音 P50 由 752 ms 增至 937 ms。该结果验证配置与配对入口，停顿收益需单独测量。
 
@@ -1203,18 +1236,18 @@ Full-Duplex-Bench 英文 15 条双轮用例中，Whisper base 与 Whisper Turbo 
 
 用 ASCEND 验证集三名说话人的 15 条真人混说作为近端语音，配同数 Melo 合成回复重测。开启回声门控后，15 对的纯回声 ERLE 均改善，配对差中位数为 +16.93 dB。近端比远端低 20 dB 时，15 对近端信号与误差比均改善，中位数 +7.19 dB。双方同强度时，15 对均退化，中位数 −3.26 dB。报告 `outputs/benchmark-v21/digital-echo-ascend-15.json` 保留每对输入哈希和得分；同强度双讲问题见 [B21](bugs.md)。
 
-18 条背景人声用例用 Whisper Turbo 和 Melo 完成回放。干净到目标声高 5 dB 的背景混合，六个配对文本的 MER 为 1.28% → 3.85%，区间差为 0.00 至 +5.41 个百分点，术语命中从 6／6 变为 5／6。六个仅背景人声的用例全部触发了正式提交，见 [B22](bugs.md)。逐例和配对报告分别位于 `outputs/benchmark-v21/background-speech-pi-v1/report.json` 和 `paired-background.json`。
+18 条背景人声用例用 Whisper Turbo 和 Melo 完成回放。干净到目标声高 5 dB 的背景混合，六个配对文本的 MER 为 1.28% → 3.85%，区间差为 0.00 至 +5.41 个百分点，术语命中从 6／6 变为 5／6。六个仅背景人声的用例全部触发了正式提交，见 [B22](bugs.md)。逐例和配对报告分别位于 `data/eval_sets/system/runs/background-speech-pi-v1/report.json` 和 `paired-background.json`。
 
 推测控制器的 10 个文本用例中，8 次启动了候选。3 次正确采纳，4 次在术语对调、型号变化或含否定的句子上误采纳，1 次正确丢弃。问题已记录为 [B19](bugs.md)。
 
 扩大到 60 个文本对后，控制器启动 52 次，正确采纳 11 次。39 个应丢弃的候选中误采纳 14 个，13 个应采纳的候选中漏采纳 2 个。新增的 8 个顺序或方向对调用例全部误采纳。8 个应跳过的用例全部跳过，草稿缓冲与候选隔离断言均通过。这是固定文本控制器测试。
 
-推测生成另封存 100 条 partial/final 验收用例，保存在 `outputs/benchmark-v21/speculative-holdout-v1/`。25 个意图各包含等价表达、意图纠正、撤回和低置信度四种情况，分别预期采纳、丢弃、丢弃和跳过。验收统计按 25 个意图分组。级联收益仍需接通真实 Pi 路径后测量。
+推测生成另封存 100 条 partial/final 验收用例，保存在 `data/eval_sets/system/speculative-holdout-v1/`。25 个意图各包含等价表达、意图纠正、撤回和低置信度四种情况，分别预期采纳、丢弃、丢弃和跳过。验收统计按 25 个意图分组。级联收益仍需接通真实 Pi 路径后测量。
 
 选定推测控制器后，登记 `packages/interaction/speculative.ts` 的 SHA-256。验收命令核对控制器、留出数据和原工程清单的哈希，并记录逐条结果、意图组数、误采纳、漏采纳和隔离失败。当前 100 条继续封存。
 
 ```powershell
-$holdout = 'outputs/benchmark-v21/speculative-holdout-v1'
+$holdout = 'data/eval_sets/system/speculative-holdout-v1'
 # 选定候选时保存控制器哈希。
 (Get-FileHash -LiteralPath 'packages/interaction/speculative.ts').Hash.ToLowerInvariant() | Set-Content "$holdout/controller.sha256"
 # 验收时读取已登记的哈希。
@@ -1242,25 +1275,25 @@ node node_modules/vite-node/vite-node.mjs --config vitest.config.ts evaluation/e
 
 正式记录前，把同一个短脉冲同时送入两个录音通道，单独测测量链自己的偏移。校准信号绕过被测语音系统的扬声器和耳机路径。用 `--calibration-manifest` 读取含 `id`、`device`、`calibration_id`、`audio`、`sha256`、`playback_channel` 和脉冲窗口采样点的 JSONL，输出通道偏移与各标记的离散程度。正式捕获用 `--calibration <校准产物>` 按设备、通道和采样率匹配，自动应用偏移，按设备汇报可听响应和停止的 P50/P95 与失败数。
 
-本地 `outputs/benchmark-v21/hardware-calibration-kit/` 提供一段含五个扫频脉冲的参考 WAV 和接线、标记说明。实际校准按录音文件上的采样点标注。
+含五个扫频脉冲的参考 WAV、接线和标记说明保存在 `data/eval_sets/hardware/calibration-kit/`。实际校准按录音文件上的采样点标注。
 
 采集时先用 `python -m sounddevice` 确认实际双通道输入的编号，把它填入 `$inputIndex`。以下命令录制双声道 PCM16 WAV，并保存设备、采样率、帧数和 SHA-256。窗口与语音锚点按录音采样点填写。遇到输入溢出时，本次采集不产生可用的 WAV 或清单记录。
 
 ```powershell
-& $py -m evaluation.end_to_end.capture_loopback --input-device $inputIndex --duration 8 --out 'outputs/device/calibration-take'
+& $py -m evaluation.end_to_end.capture_loopback --input-device $inputIndex --duration 8 --out 'data/eval_sets/hardware/calibration-take'
 ```
 
-本机用 WASAPI 的 VB-Audio 虚拟音频线录下 8 秒、48 kHz 双声道，评分器在五个脉冲上恢复了预设的 3.00 ms 通道偏差。采集和校准验证产物位于 `outputs/benchmark-v21/loopback-virtual-cable-capture-v1/`。扬声器、耳机和外接录音装置的物理校准仍待采集。
+本机用 WASAPI 的 VB-Audio 虚拟音频线录下 8 秒、48 kHz 双声道，评分器在五个脉冲上恢复了预设的 3.00 ms 通道偏差。采集和校准验证产物位于 `data/eval_sets/hardware/loopback-virtual-cable-capture-v1/`。扬声器、耳机和外接录音装置的物理校准仍待采集。
 
 真机对照需要基线和候选分别录一份。两份清单的 `id`、`device`、`event`、`session_id` 和 `input_sha256` 对应同一个冻结任务，采样率、播放声道、静音阈值和停声确认时长保持一致。先独立评分，再用 `--compare <基线评分> <候选评分>` 配对。统计按设备和事件分开，以会话为组重采样，区间纳入两侧的校准不确定度。超出测量误差的提前回复或提前停声记为失败，时延差只使用双方均成功的配对。
 
 真机门禁可与 Pi 软件评测使用同一份冻结策略。在 `hardware` 中按设备名及 `response` / `stop` 声明 `source_sample_ids`、`minimum_sessions`、`max_candidate_failures` 和 `max_p95_regression_ms`。如果该事件是主要优化目标，另填 `minimum_p95_gain_ms`，要求整个配对区间达到该改善幅度。采集记录还要填 `source_sample_id`、`side`（`baseline` 或 `candidate`）、`configuration` 和 `acceptance_lock_sha256`。正式对照检查录音来源、配置、预登记任务与锁。缺少设备、任务或足够会话时判为证据不足。输出的 `hardware_decision` 对应该设备和事件所声明的真机门槛。
 
 ```powershell
-& $py -m evaluation.end_to_end.score_loopback --calibration-manifest 'outputs/device/markers.jsonl' --out 'outputs/device/calibration.json'
-& $py -m evaluation.end_to_end.score_loopback --manifest 'outputs/device/captures.jsonl' --calibration 'outputs/device/calibration.json' --out 'outputs/device/result.json'
-& $py -m evaluation.end_to_end.score_loopback --compare 'outputs/device/before.json' 'outputs/device/after.json' --acceptance-lock 'outputs/acceptance/lock.json' --reviewed 'outputs/acceptance/manifest.jsonl' --policy 'outputs/acceptance/policy.json' --out 'outputs/device/paired.json'
-& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_turbo --tts melo --soak-seconds 600 --out 'outputs/stability-smoke'
+& $py -m evaluation.end_to_end.score_loopback --calibration-manifest 'data/eval_sets/hardware/markers.jsonl' --out 'outputs/device/calibration.json'
+& $py -m evaluation.end_to_end.score_loopback --manifest 'data/eval_sets/hardware/captures.jsonl' --calibration 'outputs/device/calibration.json' --out 'outputs/device/result.json'
+& $py -m evaluation.end_to_end.score_loopback --compare 'outputs/device/before.json' 'outputs/device/after.json' --acceptance-lock 'outputs/acceptance/lock.json' --reviewed 'data/eval_sets/system/acceptance/manifest.jsonl' --policy 'outputs/acceptance/policy.json' --out 'outputs/device/paired.json'
+& $py -m evaluation.end_to_end.run_pi_replay --asr whisper_turbo --tts melo --soak-seconds 600 --out 'data/eval_sets/system/runs/stability-smoke'
 ```
 
 软件稳定性入口在同一 Pi 会话循环回放普通问答，到达目标时长后完成当前回合再结束。报告记录开头和末尾三分之一回合的首音分布、通过数、输入抖动、PyTorch 显存峰值、可读取时的进程内存与设备显存。此入口使用软件播放，实际设备欠载另用真机采集验证。
@@ -1284,24 +1317,24 @@ node node_modules/vite-node/vite-node.mjs --config vitest.config.ts evaluation/e
 每次实验独立启动后端，确认冻结候选模型已就绪后保存 `/health`，完成双通道采集后再保存一次。`stability.jsonl` 每行填写 `id`、相对于清单的 `capture`（`capture.json` 路径）、`capture_sha256`、`acceptance_lock_sha256`，以及两份完整的 `before_health` 和 `after_health`。评分器拒绝软件回放、重用后端或重复录音，按真实 WAV 帧数判定持续时间。PortAudio 欠载和回复内容延迟分别由稳定性入口和真机窗口评分入口报告。
 
 ```powershell
-& $py -m evaluation.end_to_end.score_stability --manifest 'outputs/device/stability.jsonl' --acceptance-lock 'outputs/acceptance/lock.json' --policy 'outputs/acceptance/policy.json' --out 'outputs/device/stability-result.json'
+& $py -m evaluation.end_to_end.score_stability --manifest 'data/eval_sets/hardware/stability.jsonl' --acceptance-lock 'outputs/acceptance/lock.json' --policy 'outputs/acceptance/policy.json' --out 'outputs/device/stability-result.json'
 ```
 
 Windows 显存采样已在 RTX 5070 Laptop（驱动 591.86）验证。64 MiB 的已知 CUDA 分配使当前进程的专用显存读数增加 64 MiB。固定 Whisper Turbo 和 Melo，关闭／开启采样均通过 5／5，内容首音 P50 差值为 +0.4 ms（95% 区间 −87 至 +92 ms），单次采集耗时 P95 为 1.49 ms。固定 Melo，在相同 5 例上从 Whisper base 切到 Whisper Turbo，专用显存观测峰值为 357.52 → 2,063.54 MiB，共享 GPU 内存均为 78 MiB。两种配置分别记录 84 和 85 次有效读数。
 
 ### 13.3 本地报告索引与验收缺口
 
-路径相对于 `outputs/benchmark-v21/`。晋级结论沿用第 11 节。需要复算时从对应报告读取逐样本结果和运行配置。
+独立报告的相对路径以 `outputs/benchmark-v21/` 为根。随音频归档的报告使用下表中的仓库相对路径。晋级结论沿用第 11 节，复算时从对应报告读取逐样本结果和运行配置。
 
 | 评测对象 | 用于当前判断的本地报告 | 正式验收还需的证据 |
 |---|---|---|
 | ASR | `asr-held-out-ascend-v1/result/acceptance.json`、`asr-turbo-vs-qwen3-ascend-validation/`、`asr-ab/ascend-test-200-audit.json` | 200 条 ASCEND 提供两名说话人的描述性对照。正式验收需要足够独立说话人的真人技术语音及系统验收。 |
-| TTS | `tts-seed-expanded-130/paired.json`、`tts-held-out-technical-v1/seed-paired.json`、`tts-held-out-technical-v1/timing-paired.json`、`tts-isolated-timing-v1/paired.json`、`tts-streamed-pi-v2/paired.json`、`tts-held-out-seed-v1/seed-paired-cpu.json` | 独立技术听评表。发音和自然度由听评者评定。 |
-| 判停与句中停顿 | `system-70-eot-ab/paired/comparison.json` | 用人工复核尾点的独立语音重跑；晋级主目标仍缺改善证据。 |
-| 打断、附和、多轮及组合 | `humdial-system-ab/comparison.json`、`conversation-system-ab-12/comparison.json`、`combination-realtime-v2/comparison.json` | 20 组独立真人会话和实际播放停声证据。现有两套 ASR 在 56 轮均有 19 个失败。 |
+| TTS | `tts-seed-expanded-130/paired.json`、`data/eval_sets/tts/tts-held-out-technical-v1/seed-paired.json`、`data/eval_sets/tts/tts-held-out-technical-v1/timing-paired.json`、`data/eval_sets/tts/runs/tts-isolated-timing-v1/paired.json`、`data/eval_sets/system/runs/tts-streamed-pi-v2/paired.json`、`data/eval_sets/tts/tts-held-out-seed-v1/seed-paired-cpu.json` | 独立技术听评表。发音和自然度由听评者评定。 |
+| 判停与句中停顿 | `data/eval_sets/system/runs/system-70-eot-ab/paired/comparison.json` | 用人工复核尾点的独立语音重跑；晋级主目标仍缺改善证据。 |
+| 打断、附和、多轮及组合 | `data/eval_sets/system/runs/humdial-system-ab/comparison.json`、`data/eval_sets/system/runs/conversation-system-ab-12/comparison.json`、`data/eval_sets/system/runs/combination-realtime-v2/comparison.json` | 20 组独立真人会话和实际播放停声证据。现有两套 ASR 在 56 轮均有 19 个失败。 |
 | 噪声、回声与双讲 | `digital-echo-ascend-15.json` | 按测量链校准采集物理回环和双讲；记录扬声器与耳机条件。 |
 | 推测生成 | `speculative-controller-v2-60.json` | 接通真实 Pi 推测路径后测误采纳、撤销、端到端收益和额外推理量。 |
-| 资源与稳定性 | `wddm-gpu-v1/model-pair/comparison.json`、`soak-10min/report.json` | 在指定硬件上完成三次独立的 30 分钟验收并记录设备欠载。 |
+| 资源与稳定性 | `data/eval_sets/system/runs/wddm-gpu-v1/model-pair/comparison.json`、`data/eval_sets/system/runs/soak-10min/report.json` | 在指定硬件上完成三次独立的 30 分钟验收并记录设备欠载。 |
 
 ## 14. 评测边界
 

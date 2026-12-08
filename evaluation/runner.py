@@ -11,12 +11,15 @@ from pathlib import Path
 import numpy as np
 
 from evaluation import MINIMUM_BOOTSTRAP_CLUSTERS
-from evaluation.end_to_end import ACCEPTANCE_CLUSTER_BY, CLUSTER_BY, REPLAY_PROTOCOL, TIMING_METRICS
+from evaluation.end_to_end import (
+    ACCEPTANCE_CLUSTER_BY, CLUSTER_BY, REPLAY_ASR_ENGINES, REPLAY_PROTOCOL, REPLAY_TTS_ENGINES, TIMING_METRICS,
+    add_pipeline_arguments,
+)
 from evaluation.end_to_end.interaction_metrics import RESPONSE_ACTIONS, interaction_metrics, response_coverage
 
-ASR = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice")
-TTS = ("melo", "qwen3")
-TTS_COMPONENT_ENGINES = (*TTS, "qwen3_trt")
+ASR = REPLAY_ASR_ENGINES
+TTS = REPLAY_TTS_ENGINES
+TTS_COMPONENT_ENGINES = TTS
 
 
 def config(value):
@@ -322,14 +325,14 @@ def decide_timing(comparison, policy, split):
     }
 
 
-def system_run(engines, directory, limit, reviewed, split, cluster_by):
+def system_run(engines, directory, limit, reviewed, split, cluster_by, pipeline_args=()):
     asr, tts = engines
     args = ["--asr", asr, "--tts", tts, "--out", str(directory), "--cluster-by", cluster_by]
     if limit is not None:
         args += ["--limit", str(limit)]
     if reviewed is not None:
         args += ["--reviewed", str(reviewed), "--split", split]
-    subprocess.run([sys.executable, "-m", "evaluation.end_to_end.run_pi_replay", *args], check=True)
+    subprocess.run([sys.executable, "-m", "evaluation.end_to_end.run_pi_replay", *args, *pipeline_args], check=True)
     return json.loads((directory / "report.json").read_text(encoding="utf-8"))
 
 
@@ -452,7 +455,21 @@ def main():
     parser.add_argument("--rounds", type=int, default=1, help="Independent system rounds in alternating order")
     parser.add_argument("--timing-policy", "--policy", type=Path, help="Frozen thresholds for system or ASR acceptance")
     parser.add_argument("--acceptance-lock", type=Path, help="Held-out dataset and frozen experiment audit")
+    add_pipeline_arguments(parser)
     args = parser.parse_args()
+    pipeline_args = [
+        arg
+        for option, value in (
+            ("--audio-frontend", args.audio_frontend if args.audio_frontend != "legacy" else None),
+            ("--turn-strategy", args.turn_strategy),
+            ("--barge-in", args.barge_in),
+            ("--playback-profile", args.playback_profile),
+        )
+        if value is not None
+        for arg in (option, value)
+    ]
+    if pipeline_args and (args.mode not in ("system", "combination") or args.split == "acceptance"):
+        parser.error("Pipeline overrides apply to system and combination regressions")
     policy = None
     lock_digest = None
     cluster_by = args.cluster_by or "auto"
@@ -633,7 +650,8 @@ def main():
             order.reverse()
         runs = {
             index: system_run(
-                pair, folder / f"{index + 1}-{pair[0]}-{pair[1]}", args.limit, args.reviewed, args.split, cluster_by
+                pair, folder / f"{index + 1}-{pair[0]}-{pair[1]}", args.limit, args.reviewed, args.split, cluster_by,
+                pipeline_args,
             )
             for index, pair in order
         }

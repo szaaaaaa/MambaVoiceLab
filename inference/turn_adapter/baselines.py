@@ -82,6 +82,9 @@ class SmartTurnBaseline:
         self.backchannel_max_ms = backchannel_max_ms
         self.energy_threshold = energy_threshold
 
+    def silence_threshold_ms(self, last_voiced_energy: float) -> float:
+        return self.hold_silence_ms if last_voiced_energy > 1.1 else self.base_silence_ms
+
     def predict_sequence(
         self,
         encoder_features: np.ndarray,
@@ -117,7 +120,7 @@ class SmartTurnBaseline:
                 if seen_speech and not assistant_on:
                     silence_acc_ms += frame_ms
                     # Abrupt high-energy cutoff suggests hesitation/hold -> wait longer.
-                    req = self.hold_silence_ms if last_voiced_energy > 1.1 else self.base_silence_ms
+                    req = self.silence_threshold_ms(last_voiced_energy)
                     if silence_acc_ms >= req:
                         probs[t, 0] = 0.86
                 speech_acc_ms = 0.0

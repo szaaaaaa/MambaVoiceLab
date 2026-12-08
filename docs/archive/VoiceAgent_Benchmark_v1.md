@@ -1,5 +1,7 @@
 # VoiceAgent 回归 Benchmark 设计方案 v1.0
 
+> 已归档。现行评测入口、复跑方法和验收标准见 [Benchmark v2.1](../live/VoiceAgent_Benchmark_v2.md)。
+
 > 交付范围：调研结论与可执行方案。实施、下载数据、生成音频与模型实测均留待方案确认后。
 
 ## 1. 评测目标与总体设计

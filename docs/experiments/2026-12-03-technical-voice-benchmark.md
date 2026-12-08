@@ -24,8 +24,8 @@
 
 ```powershell
 .\.venv\Scripts\python.exe -m evaluation.asr.build_qwen3_corpus --technical
-.\.venv\Scripts\python.exe -m evaluation.asr.qwen3_benchmark --corpus outputs/qwen3-asr-technical-v1 --engine whisper_base --out outputs/qwen3-asr-technical-results/baseline.json
-.\.venv\Scripts\python.exe -m evaluation.asr.qwen3_benchmark --corpus outputs/qwen3-asr-technical-v1 --engine whisper_base --baseline outputs/qwen3-asr-technical-results/baseline.json --out outputs/qwen3-asr-technical-results/candidate.json
+.\.venv\Scripts\python.exe -m evaluation.asr.qwen3_benchmark --corpus data/eval_sets/asr/qwen3-asr-technical-v1 --engine whisper_base --out outputs/qwen3-asr-technical-results/baseline.json
+.\.venv\Scripts\python.exe -m evaluation.asr.qwen3_benchmark --corpus data/eval_sets/asr/qwen3-asr-technical-v1 --engine whisper_base --baseline outputs/qwen3-asr-technical-results/baseline.json --out outputs/qwen3-asr-technical-results/candidate.json
 ```
 
 首次运行构建音频，后续运行验证冻结清单和文件哈希。候选报告中的 `comparison.keywords` 包含逐词前后命中、涨跌样本 ID 和召回差值的 95% 重采样区间。

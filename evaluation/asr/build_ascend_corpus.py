@@ -17,8 +17,8 @@ from evaluation.asr.mixed_metrics import mixed_tokens
 REVISION = "737e9800ae31be9932ba8464c80366559bd28424"
 SHARD_SHA256 = "3bdec53d2abfd3dd4f0d86a6df4e27e60f20660edc9b66055ae0ef8ec05cf7e2"
 MANIFEST_SHA256 = "f082158b65812b93d7a5543fc0da51d25e3f7fc1c6846ad021f8add415cc4594"
-CORPUS = Path("outputs/ascend-zh-mixed-v1")
-HELD_OUT = Path("outputs/ascend-zh-mixed-held-out-v1")
+CORPUS = Path("data/eval_sets/asr/ascend-zh-mixed-v1")
+HELD_OUT = Path("data/eval_sets/asr/ascend-zh-mixed-held-out-v1")
 SPLITS = {
     "validation": (SHARD_SHA256, MANIFEST_SHA256, 137, {7, 12, 20}),
     "test": (

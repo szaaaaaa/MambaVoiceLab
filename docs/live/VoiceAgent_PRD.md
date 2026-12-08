@@ -17,7 +17,7 @@
 1. **核心壁垒在语音算法而非重复造 Agent 壳**：项目的核心研发价值集中在 **流式 ASR 领域/口音微调、流式 TTS 说话人音色微调、基于冻结 ASR Encoder 特征的因果轮次预测与打断检测（Turn Adapter），以及消费级 8 GB 显存下的低延迟流式推理优化**。
 2. **智能体交互采用热插拔 Pi 插件形态**：开发者本机已拥有成熟二次开发的 **Pi Agent**。因此 VoiceAgent 不再单独维护一套独立的桌面聊天智能体外壳，而是提供标准化的 **Pi Package 扩展包（`packages/pi-voice`）**。通过 `/voice` 命令或快捷键即可像 Antigravity（AGY）/ Codex 语音模式一样热插拔挂载到既有 Pi Agent 上，100% 复用宿主的会话树、模型路由、Skills、MCP 与工具链。
 3. **桌面应用全面转型为「算法实验与观测工作台」**：已有 Electron 桌面端（`apps/desktop`）定位升级为 **Voice R&D Workbench**，专用于实时观测全双工语音信号（波形 / Silero VAD / Causal GRU 三头概率曲线 / 逐段延迟 / 显存水位）、热切换不同训练阶段的模型 Checkpoint、开展多模型 A/B 盲测对比与回放分析 Bad Cases。
-4. **数据集零本地囤积原则**：所有公开训练语料与大规模评测集统一存放于 **Google Drive** 或通过 Hugging Face `datasets(..., streaming=True)` 流式按需读取，不在本机 SSD 囤积原始音频大文件。
+4. **数据统一归档**：项目数据在本地落盘时统一分类到仓库 `data/`，覆盖自采录音、公开语料、训练数据和评测集。Hugging Face 流式读取及云端训练继续使用同一套数据分类。[数据目录规范](../../data/README.md)
 
 ### 1.2 三支柱产品形态
 
@@ -87,9 +87,9 @@ flowchart LR
 ### 2.2 云端流式离线训练与评测闭环架构
 
 ```text
-Google Drive (VOICE_AGENT_DATA_ROOT) / Hugging Face Datasets (streaming=True)
+仓库 data/ (VOICE_AGENT_DATA_ROOT) / Hugging Face Datasets (streaming=True)
                                   │
-                    (按需流式读取，本机 SSD 零数据集囤积)
+                    (本地分类存放，按需流式读取)
                                   ▼
                   会话级严格切分 (Session-level Train / Val / Test)
                                   │
@@ -175,7 +175,7 @@ Google Drive (VOICE_AGENT_DATA_ROOT) / Hugging Face Datasets (streaming=True)
 
 ### 4.1 数据存储与防泄漏硬约束
 
-1. **云端存储与流式加载**：训练数据集统一存放于 Google Drive（通过环境变量 `VOICE_AGENT_DATA_ROOT` 指向挂载盘路径）或通过 Hugging Face `streaming=True` 在线流式读取；本机仓库 `data/` 目录仅允许存放极小规模冒烟测试样例、会话划分清单（JSON/CSV）与脱敏缓存特征。
+1. **统一数据目录**：所有本地数据集及其音频、标注、特征和清单必须按 [数据目录规范](../../data/README.md) 存放于仓库 `data/`。本地运行通过参数或 `VOICE_AGENT_DATA_ROOT` 指向该数据树，远程训练按同样的相对结构组织数据。流式读取产生的本地数据也归入 `data/`。
 2. **会话级隔离（Session-level Split）**：所有微调与验证必须按完整对话 `session_id` 与 `speaker_id` 划分 `train / val / test`，严禁同一通对话切片跨集合混入。
 3. **测试集只读铁律**：所有分类阈值（如 EOT 阈值、打断阈值）仅允许在 `val` 集寻优固化，`test` 集严格只读且允许如实报告负面实验结论。
 
@@ -239,7 +239,7 @@ Google Drive (VOICE_AGENT_DATA_ROOT) / Hugging Face Datasets (streaming=True)
 
 以下内容明确**不纳入**本项目开发范围，确保精力 100% 聚焦语音模型训练、推理优化与全双工插件体验：
 1. **不重复开发独立 Agent Runtime、会话管理器、MCP 客户端或通用 Coding 工具集**（全部由本机二次开发 Pi Agent 宿主提供）。
-2. **不在本机硬盘存储大规模原始语音数据集**（强制走 Google Drive 挂载或 HF Streaming）。
+2. **仓库内分散存放项目数据**。本地数据统一进入 `data/`，云端副本沿用同样的目录分类。
 3. **不从零预训练百亿参数基座大模型或自研端到端 Speech-to-Speech 基座**。
 4. **不构建多租户公网 SaaS 后端或移动端 App**（推理服务严格绑定 `127.0.0.1`）。
 

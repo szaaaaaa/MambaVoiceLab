@@ -1,6 +1,6 @@
 # VoiceAgent 模块间实时通信协议规范（Local WebSocket Protocol）
 
-本文档基于 [PRD V1.0](live/VoiceAgent_PRD.md) §7.3–§7.4，定义 TypeScript 应用编排层（客户端）与本地 Python 语音推理后端（服务端）之间的 **Local WebSocket** 实时全双工通信协议。
+本文档基于 [PRD V1.0](VoiceAgent_PRD_v1.md) §7.3–§7.4，定义 TypeScript 应用编排层（客户端）与本地 Python 语音推理后端（服务端）之间的 **Local WebSocket** 实时全双工通信协议。
 
 ---
 

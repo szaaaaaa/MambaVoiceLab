@@ -27,11 +27,11 @@
 
 ## 复测
 
-从仓库根目录运行。第一条命令需要已有的 `outputs/qwen3-asr-v1/manifest.jsonl` 和对应 WAV。首次构建访问 Hugging Face，构建完成后重复运行只校验现有音频。
+从仓库根目录运行。第一条命令需要已有的 `data/eval_sets/asr/qwen3-asr-v1/manifest.jsonl` 和对应 WAV。首次构建访问 Hugging Face，构建完成后重复运行只校验现有音频。
 
 ```powershell
 .\.venv\Scripts\python.exe -m evaluation.asr.build_public_corpus
-.\.venv\Scripts\python.exe -m evaluation.asr.qwen3_benchmark --corpus outputs/qwen3-asr-public-v2 --engine whisper_base --out outputs/qwen3-asr-public-results/whisper_base.json
+.\.venv\Scripts\python.exe -m evaluation.asr.qwen3_benchmark --corpus data/eval_sets/asr/qwen3-asr-public-v2 --engine whisper_base --out outputs/qwen3-asr-public-results/whisper_base.json
 ```
 
 第二版清单的 SHA-256 为 `d53d940e1a51d3b2d52fcd48089fd680ef52f86e7249bea2aec9b45feaaa1f22`。候选版本用同一清单复测，可通过 `--baseline` 与第二版基线比较。比较入口会检查清单哈希。个人麦克风录音处于待补状态。

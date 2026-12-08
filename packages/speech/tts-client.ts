@@ -60,6 +60,10 @@ export class SentenceBuffer {
     return this.extractReadySegments(false);
   }
 
+  get hasSpeakableText(): boolean {
+    return this.emittedChars > 0 || this.speakablePending.trim().length > 0;
+  }
+
   flush(): SentenceSegment[] {
     this.consumeRawIntoSpeakable(true);
     return this.extractReadySegments(true);

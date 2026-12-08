@@ -2,7 +2,7 @@
 
 受影响模块：**ASR**（`evaluation/asr/metrics.py`、`evaluation/asr/compare_asr_models.py`）与 **资源**（VRAM / RTF / 单句耗时）。其余模块（Silero VAD、CausalTurnGRU、MeloTTS / Qwen3-TTS、AEC）保持不变。
 
-测试环境：NVIDIA GeForce RTX 5070 Laptop GPU（8 GB），语料为 `outputs/asr-model-ab-corpus`（8 条 16 kHz 中文同音词 / 中英混合技术词 / 短指令音频，与既有 `outputs/asr-model-ab.json` 保持同一测试集）。所有模型均从 `D:\voice-agent\models` 本地离线加载，切换模型前显式释放显存。
+测试环境：NVIDIA GeForce RTX 5070 Laptop GPU（8 GB），语料为 `data/eval_sets/asr/asr-model-ab-corpus`（8 条 16 kHz 中文同音词 / 中英混合技术词 / 短指令音频，与既有 `outputs/asr-model-ab.json` 保持同一测试集）。所有模型均从 `D:\voice-agent\models` 本地离线加载，切换模型前显式释放显存。
 
 ## 核心指标对比（改前基线 vs 新增三模型）
 
@@ -33,5 +33,5 @@
 ## 复测命令
 
 ```powershell
-.\.venv\Scripts\python.exe -m evaluation.asr.compare_asr_models --corpus outputs/asr-model-ab-corpus --out outputs/asr-4model-compare.json
+.\.venv\Scripts\python.exe -m evaluation.asr.compare_asr_models --corpus data/eval_sets/asr/asr-model-ab-corpus --out outputs/asr-4model-compare.json
 ```

@@ -21,7 +21,10 @@ from evaluation.asr.build_public_corpus import verify_benchmark_corpus
 from evaluation.asr.build_qwen3_corpus import TECHNICAL_CORPUS, read_rows
 from evaluation.asr.mixed_metrics import LATIN_WORD, mixed_scores, mixed_tokens, summarize_mixed
 from evaluation.asr.replay_realtime import CASES, load_audio
-from evaluation.end_to_end import ACCEPTANCE_CLUSTER_BY, CLUSTER_BY, REPLAY_PROTOCOL, TIMING_METRICS
+from evaluation.end_to_end import (
+    ACCEPTANCE_CLUSTER_BY, CLUSTER_BY, REPLAY_ASR_ENGINES, REPLAY_PROTOCOL, REPLAY_TTS_ENGINES, TIMING_METRICS,
+    add_pipeline_arguments,
+)
 from evaluation.end_to_end.interaction_metrics import interaction_metrics, response_coverage
 from inference.model_hub import REPO_ROOT
 
@@ -447,6 +450,11 @@ def run(
     wddm_gpu_memory=True,
     streamed_tts=False,
     cluster_by="auto",
+    *,
+    audio_frontend="legacy",
+    turn_strategy=None,
+    barge_in=None,
+    playback_profile=None,
 ):
     if reviewed is None and split != "regression":
         raise ValueError("Acceptance requires an explicit reviewed manifest")
@@ -454,6 +462,10 @@ def run(
         raise ValueError("Acceptance requires speaker or session grouping from the frozen study")
     if streamed_tts and (split != "regression" or soak_seconds is not None):
         raise ValueError("Streamed TTS uses standalone regression only")
+    playback_profile = playback_profile or ("speakers" if audio_frontend == "webrtc" else "headphones")
+    if split == "acceptance" and (audio_frontend != "legacy" or playback_profile != "headphones"
+                                  or turn_strategy is not None or barge_in is not None):
+        raise ValueError("Acceptance requires the pipeline frozen by the existing protocol")
     config_path = config.resolve() if config else REPO_ROOT / "configs/default.yaml"
     config_sha256 = sha256(config_path.read_bytes()).hexdigest()
     initial_code_sha256 = code_sha256()
@@ -491,6 +503,9 @@ def run(
                 str(ready),
                 "--language",
                 language,
+                "--audio-frontend", audio_frontend,
+                *(["--turn-strategy", turn_strategy] if turn_strategy else []),
+                *(["--barge-in", barge_in] if barge_in else []),
                 *config_args,
                 *([] if wddm_gpu_memory else ["--no-wddm-gpu-memory"]),
             ],
@@ -511,15 +526,19 @@ def run(
                 str(output),
             ]
             timeout = max(120, 70 * len(cases))
+            mode = ""
             if soak_seconds is not None:
-                cmd.append(str(soak_seconds))
+                mode = str(soak_seconds)
                 timeout = soak_seconds + 240
             if streamed_tts:
-                cmd.append("streamed-tts")
+                mode = "streamed-tts"
                 timeout = 460 * (len(cases) + 1)
+            cmd += [mode, playback_profile]
             subprocess.run(cmd, cwd=REPO_ROOT, check=True, timeout=timeout)
             with urlopen(f"{base}/benchmark/gpu-memory", timeout=10) as response:
                 memory = json.load(response)
+            with urlopen(f"{base}/health", timeout=10) as response:
+                voice_settings = json.load(response)["voice_settings"]
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -532,6 +551,7 @@ def run(
     report["protocol"] = "pi-local-software-streamed-tts-v1" if streamed_tts else REPLAY_PROTOCOL
     report["asr"], report["tts"] = asr, tts
     report["language"] = language
+    report["voice_settings"] = {**voice_settings, "playback_profile": playback_profile}
     if sha256(config_path.read_bytes()).hexdigest() != config_sha256:
         raise ValueError("Runtime config changed during replay")
     if code_sha256() != initial_code_sha256:
@@ -569,10 +589,10 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--asr", choices=("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice"), required=True)
-    parser.add_argument("--tts", choices=("melo", "qwen3"), default="melo")
+    parser.add_argument("--asr", choices=REPLAY_ASR_ENGINES, required=True)
+    parser.add_argument("--tts", choices=REPLAY_TTS_ENGINES, default="melo")
     parser.add_argument("--technical", type=Path, default=TECHNICAL_CORPUS)
-    parser.add_argument("--historic", type=Path, default=Path("outputs/asr-realtime-corpus"))
+    parser.add_argument("--historic", type=Path, default=Path("data/eval_sets/asr/asr-realtime-corpus"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--config", type=Path, help="Alternate production runtime YAML to evaluate")
     parser.add_argument("--language", choices=("zh", "en"), default="zh")
@@ -587,6 +607,7 @@ if __name__ == "__main__":
         "--soak-seconds", type=int, help="Repeat standalone responses on one Pi connection for this duration"
     )
     parser.add_argument("--streamed-tts", action="store_true", help="Replay paced technical text deltas through Pi")
+    add_pipeline_arguments(parser)
     args = parser.parse_args()
     if args.split == "acceptance" and (args.reviewed is None or args.limit is not None):
         parser.error("Acceptance requires a reviewed manifest and the entire split")
@@ -605,5 +626,9 @@ if __name__ == "__main__":
         not args.no_wddm_gpu_memory,
         args.streamed_tts,
         args.cluster_by,
+        audio_frontend=args.audio_frontend,
+        turn_strategy=args.turn_strategy,
+        barge_in=args.barge_in,
+        playback_profile=args.playback_profile,
     )
     sys.exit(bool(report["summary"]["backend_errors"] or report["warmup"].get("error")))

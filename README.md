@@ -102,14 +102,14 @@ Benchmark 围绕两个问题组织。组件 A/B 看模型是否改善准确率�
 ```powershell
 $py = ".\.venv\Scripts\python.exe"
 & $py -m scripts.download_asr_model --repo-id openai/whisper-large-v3-turbo
-& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out outputs/benchmark-system-ab
+& $py -m evaluation.runner --mode system --suite core --baseline whisper_base:melo --candidate whisper_turbo:melo --out data/eval_sets/system/runs/benchmark-system-ab
 ```
 
-组件 ASR 对照使用 ASCEND 混说回归集。按 [Benchmark 实施手册](docs/live/VoiceAgent_Benchmark_v2.md#131-开发版入口)下载固定版本的验证分片，保存为 `outputs/ascend-validation.parquet`，再生成语料清单。
+组件 ASR 对照使用 ASCEND 混说回归集。按 [Benchmark 实施手册](docs/live/VoiceAgent_Benchmark_v2.md#131-开发版入口)下载固定版本的验证分片，保存为 `data/raw/ascend/validation-00000-of-00001.parquet`，再生成语料清单。
 
 ```powershell
 & $py -m pip install pyarrow
-& $py -m evaluation.asr.build_ascend_corpus --parquet outputs/ascend-validation.parquet
+& $py -m evaluation.asr.build_ascend_corpus --parquet data/raw/ascend/validation-00000-of-00001.parquet --out data/eval_sets/asr/ascend-zh-mixed-v1
 ```
 
 如需测试 SenseVoice 或 Qwen3-ASR，可用 `& $py -m scripts.download_asr_model --all-compare` 下载权重，Qwen3-ASR 另需 `qwen-asr`。
@@ -122,8 +122,8 @@ TTS 示例使用 Whisper Turbo 做回环转写。先配置兼容的 CUDA 版 PyT
 ```
 
 ```powershell
-& $py -m evaluation.runner --mode component --suite asr --baseline whisper_base --candidate whisper_turbo --corpus outputs/ascend-zh-mixed-v1 --out outputs/benchmark-asr-ab
-& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out outputs/benchmark-tts-ab
+& $py -m evaluation.runner --mode component --suite asr --baseline whisper_base --candidate whisper_turbo --corpus data/eval_sets/asr/ascend-zh-mixed-v1 --out outputs/benchmark-asr-ab
+& $py -m evaluation.runner --mode component --suite tts --baseline melo --candidate qwen3 --out data/eval_sets/tts/runs/benchmark-tts-ab
 ```
 
 评估代码改动时，分别在改前和改后的代码上用同一模型配置生成系统 `report.json`，然后配对比较。
@@ -139,6 +139,8 @@ TTS 示例使用 Whisper Turbo 做回环转写。先配置兼容的 CUDA 版 PyT
 - **保留取舍。** 已归档的 430 段 ASR 对照中，Qwen3-ASR 的 WenetSpeech CER 为 **4.79%**，SenseVoice 为 **7.60%**。同一报告的整句 P95 则分别是 **927 ms** 和 **218 ms**。实时接话延迟另用系统回放验证。[公开语料报告](docs/experiments/2026-12-02-public-asr-benchmark.md)
 
 [Benchmark v2.1 手册](docs/live/VoiceAgent_Benchmark_v2.md)收录了语料构建、回放标注、配对区间、留出验收和真机回环。实时输入与耳机模式的模块回归可参照 [B12/B13 评测报告](docs/experiments/2026-12-01-b12-b13-realtime-input.md)。
+
+本地录音、语料、标注、特征和评测清单统一分类存入 [`data/`](data/README.md)。双击 [录音工具](scripts/record-dataset.cmd) 即可采集个人 ASR 语料，默认写入 `data/recordings/personal-asr/`。窗口内的操作见 [个人语料采集](docs/live/VoiceAgent_Benchmark_v2.md#个人语料采集)。
 
 ## 开发入口
 
@@ -158,6 +160,6 @@ npm test
 npm run typecheck
 ```
 
-需要可视化旁路观测或手动听测时，可用 `npm run desktop` 打开 [Electron 工作台](apps/desktop)。桌面入口与模块设计见 [文档索引](docs/README.md)。
+用 `npm run desktop` 打开语音延迟记录器。在已运行的 Pi 语音会话中对话，点击「开始记录」和「停止记录」收集逐轮耗时，再用「导出日志」保存 JSONL。记录包含时间点与模型标识，语音尾点和设备首音均为估算。
 
 项目源码采用 [MIT License](LICENSE)。第三方模型、Pi 宿主及数据集遵循各自许可证。

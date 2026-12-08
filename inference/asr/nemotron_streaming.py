@@ -34,8 +34,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_WHISPER_MODEL = "openai/whisper-base"
 WHISPER_LARGE_V3_TURBO_MODEL = "openai/whisper-large-v3-turbo"
 QWEN3_ASR_0_6B_MODEL = "Qwen/Qwen3-ASR-0.6B"
+QWEN3_ASR_REPEAT_INTERVAL_MS = 640
 SENSEVOICE_ONNX_DIR_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
-VALID_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice")
+X_ASR_MODEL = "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"
+X_ASR_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
+VALID_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice", "x_asr")
 DEFAULT_ZH_SIMPLIFIED_PROMPT = "以下是普通话的简体中文句子。"
 
 ASR_ENGINE_DEFAULT_MODELS: dict[str, str] = {
@@ -43,6 +46,7 @@ ASR_ENGINE_DEFAULT_MODELS: dict[str, str] = {
     "whisper_turbo": WHISPER_LARGE_V3_TURBO_MODEL,
     "qwen3_asr": QWEN3_ASR_0_6B_MODEL,
     "sensevoice": "sensevoice-small-onnx",
+    "x_asr": X_ASR_MODEL,
 }
 
 
@@ -71,6 +75,11 @@ def is_hf_model_cached(repo_id: str) -> bool:
     return is_local
 
 
+def resolve_x_asr_dir() -> Path | None:
+    path = MODELS_ROOT / "asr" / X_ASR_MODEL
+    return path if all((path / name).is_file() for name in X_ASR_FILES) else None
+
+
 def available_asr_engines() -> list[str]:
     """Lists ASR engines whose weights are currently cached locally under `<repo>/models`."""
     found: list[str] = []
@@ -80,6 +89,8 @@ def available_asr_engines() -> list[str]:
         found.append("whisper_turbo")
     if resolve_sensevoice_dir() is not None:
         found.append("sensevoice")
+    if resolve_x_asr_dir() is not None:
+        found.append("x_asr")
     if is_hf_model_cached(DEFAULT_WHISPER_MODEL):
         found.append("whisper_base")
     return found
@@ -87,6 +98,8 @@ def available_asr_engines() -> list[str]:
 
 def infer_asr_engine_from_model_id(model_id: str) -> str:
     lowered = model_id.strip().lower()
+    if "x-asr" in lowered:
+        return "x_asr"
     if "sense" in lowered and "voice" in lowered:
         return "sensevoice"
     if "qwen3-asr" in lowered or "qwen_asr" in lowered:
@@ -236,6 +249,8 @@ class _SessionASRState:
     last_decode_voiced_samples: int = 0
     speech_chunks: int = 0
     last_partial: str = ""
+    x_asr_stream: Any = None
+    x_asr_pending: list[np.ndarray] = field(default_factory=list)
 
 
 class NemotronStreamingASR:
@@ -283,6 +298,7 @@ class NemotronStreamingASR:
         self._qwen_asr_model: Any = None
         self._sensevoice_recognizer: Any = None
         self._sensevoice_dir: Path | None = None
+        self._x_asr_recognizer: Any = None
         self._preloaded_cache: dict[str, Any] = {}
         self._preload_locks: dict[str, threading.Lock] = {
             eng: threading.Lock() for eng in VALID_ASR_ENGINES
@@ -311,6 +327,7 @@ class NemotronStreamingASR:
             self._hf_asr_model is not None
             or self._qwen_asr_model is not None
             or self._sensevoice_recognizer is not None
+            or self._x_asr_recognizer is not None
         )
 
     def _stash_active_to_cpu_cache(self) -> None:
@@ -361,6 +378,7 @@ class NemotronStreamingASR:
             self._qwen_asr_model = None
             self._sensevoice_recognizer = None
             self._sensevoice_dir = None
+            self._x_asr_recognizer = None
             if clear_cpu_cache:
                 self._preloaded_cache.clear()
             self.active_backend = "unloaded"
@@ -527,6 +545,8 @@ class NemotronStreamingASR:
                         elif normalized == "sensevoice":
                             sv_path = Path(target_ref) if Path(target_ref).is_dir() else None
                             self._load_sensevoice_onnx(sv_path)
+                        elif normalized == "x_asr":
+                            self._load_x_asr()
                     self._sessions.clear()
                 except Exception:
                     self.unload_models()
@@ -541,6 +561,8 @@ class NemotronStreamingASR:
                                     self._load_qwen_asr(prev_model_id)
                                 elif prev_engine == "sensevoice":
                                     self._load_sensevoice_onnx()
+                                elif prev_engine == "x_asr":
+                                    self._load_x_asr()
                         except Exception as rb_exc:
                             logger.warning(
                                 "Failed to roll back ASR backend to %s: %s", prev_engine, rb_exc
@@ -673,13 +695,29 @@ class NemotronStreamingASR:
             state = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
             self._hf_asr_model.load_state_dict(state, strict=False)
 
+    def _load_x_asr(self) -> None:
+        import sherpa_onnx
+
+        directory = resolve_x_asr_dir()
+        if directory is None:
+            raise FileNotFoundError(f"X-ASR INT8 模型未下载到 models/asr/{X_ASR_MODEL}")
+        tokens, encoder, decoder, joiner = (str(directory / name) for name in X_ASR_FILES)
+        self._x_asr_recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+            tokens=tokens, encoder=encoder, decoder=decoder, joiner=joiner, model_type="zipformer2",
+        )
+        self.model_id = X_ASR_MODEL
+        self.asr_engine = "x_asr"
+        self.active_backend = "x-asr-onnx-int8"
+
     def begin_realtime_utterance(self, session_id: str) -> float:
-        """Move idle audio into the new Whisper utterance and report the actual pre-roll in ms."""
+        """Move idle audio into the new streaming utterance and report the actual pre-roll in ms."""
         state = self._sessions.get(session_id)
         if state is None or not state.preroll_samples:
             return 0.0
         samples = state.preroll_samples
         state.buffer.extend(state.preroll)
+        if self._x_asr_recognizer is not None:
+            state.x_asr_pending.extend(state.preroll)
         state.accumulated_samples += samples
         state.preroll.clear()
         state.preroll_samples = 0
@@ -722,6 +760,8 @@ class NemotronStreamingASR:
                 self._buffer_preroll(state, samples)
         elif samples.size > 0:
             state.buffer.append(samples)
+            if self._x_asr_recognizer is not None:
+                state.x_asr_pending.append(samples)
             state.accumulated_samples += int(samples.size)
             # Cap rolling audio buffer per session to 30 seconds to prevent memory bloat.
             max_samples = 16000 * 30
@@ -738,12 +778,16 @@ class NemotronStreamingASR:
 
         partial = state.last_partial
         decoded = False
+        partial_interval_ms = 160 if self._x_asr_recognizer is not None else 320
+        if self._qwen_asr_model is not None and partial and state.last_realtime_decode_samples >= 16 * 640:
+            # Keep the early partials used to detect short interruption commands.
+            partial_interval_ms = QWEN3_ASR_REPEAT_INTERVAL_MS
         if (
             has_backend
             and is_speech
             and (
                 (
-                    state.realtime_speech_samples - state.last_realtime_decode_samples >= 16 * 320
+                    state.realtime_speech_samples - state.last_realtime_decode_samples >= 16 * partial_interval_ms
                     and state.realtime_voiced_samples > state.last_decode_voiced_samples
                 )
                 if realtime_asr
@@ -788,7 +832,10 @@ class NemotronStreamingASR:
         state = self._sessions.get(session_id)
         if state is not None and self._has_loaded_backend and state.accumulated_samples > 0:
             # Reuse the last partial only when strictly zero new voiced speech arrived since that decode.
-            if not (
+            if self._x_asr_recognizer is not None:
+                with self._model_lock:
+                    state.last_partial = self._run_x_asr_step(state, final=True)
+            elif not (
                 state.last_realtime_decode_samples
                 and state.last_partial
                 and state.realtime_voiced_samples == state.last_decode_voiced_samples
@@ -804,6 +851,8 @@ class NemotronStreamingASR:
             state.realtime_voiced_samples = 0
             state.last_decode_voiced_samples = 0
             state.last_partial = ""
+            state.x_asr_stream = None
+            state.x_asr_pending.clear()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return ASRStepOutput(
             partial_text=text,
@@ -820,7 +869,27 @@ class NemotronStreamingASR:
                 return self._run_qwen_asr_step(state)
             if self._sensevoice_recognizer is not None:
                 return self._run_sensevoice_step(state)
+            if self._x_asr_recognizer is not None:
+                return self._run_x_asr_step(state)
             return state.last_partial
+
+    def _run_x_asr_step(self, state: _SessionASRState, *, final: bool = False) -> str:
+        recognizer = self._x_asr_recognizer
+        if recognizer is None:
+            return state.last_partial
+        if state.x_asr_stream is None:
+            state.x_asr_stream = recognizer.create_stream()
+        stream = state.x_asr_stream
+        if state.x_asr_pending:
+            stream.accept_waveform(16000, np.concatenate(state.x_asr_pending).astype(np.float32) / 32768.0)
+            state.x_asr_pending.clear()
+        if final:
+            # Match the model's reference decoder padding to flush the encoder's right context.
+            stream.accept_waveform(16000, np.zeros(16000, dtype=np.float32))
+            stream.input_finished()
+        while recognizer.is_ready(stream):
+            recognizer.decode_stream(stream)
+        return normalize_asr_text(recognizer.get_result(stream))
 
     def _run_qwen_asr_step(self, state: _SessionASRState) -> str:
         if self._qwen_asr_model is None or not state.buffer:

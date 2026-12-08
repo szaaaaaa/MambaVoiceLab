@@ -1,9 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { EventPayloadMap, ProtocolEventType } from "@voice-agent/protocol";
+import type { EventPayloadMap, PlaybackProfile, ProtocolEventType } from "@voice-agent/protocol";
 import { SpeechWsClient } from "@voice-agent/speech";
 import type { PiExtensionAPI, PiExtensionContext } from "../../packages/pi-voice/src/pi-host-types.js";
 import { PiVoiceSessionController } from "../../packages/pi-voice/src/voice-session.js";
+import type { TurnStrategy } from "../../packages/interaction/turn-manager.js";
 import {
   backchannelResumeMs, CANCEL_GRACE_MS, hasStalePlayback, replyContent, RESUME_WINDOW_MS, STOP_SILENCE_MS,
   type AudioSpan,
@@ -162,7 +163,7 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
   };
   const controller = new PiVoiceSessionController(host, {
     transport, autoSpawnBackend: false, sessionId: soakSeconds !== undefined ? "soak" : continuous ? first.session_id : first.id,
-    playbackProfile: "headphones", apiBase: base,
+    playbackProfile, turnStrategy: voice_settings.turn_strategy, bargeIn: voice_settings.barge_in, apiBase: base,
   });
   let max_jitter_ms = 0;
   let inputEpoch: number | undefined;
@@ -459,16 +460,21 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
   return results;
 }
 
-const [base, casesPath, outPath, mode] = process.argv.slice(2);
+const [base, casesPath, outPath, mode, profile = "headphones"] = process.argv.slice(2);
+if (profile !== "headphones" && profile !== "speakers") throw new Error("Unknown playback profile");
+const playbackProfile: PlaybackProfile = profile;
 if (!base || !casesPath || !outPath) throw new Error("Expected local API URL, replay cases JSON, and output JSON");
 const cases = JSON.parse(await readFile(casesPath, "utf8")) as ReplayCase[];
 if (!cases.length) throw new Error("Replay has no cases");
+const { voice_settings } = await getJson<{ voice_settings: {
+  turn_strategy: TurnStrategy; barge_in: "partial" | "final";
+} }>(`${base}/health`);
 const streamedTts = mode === "streamed-tts";
 if (streamedTts && cases.some((trial) => trial.action !== "respond" || trial.turn_index !== undefined)) {
   throw new Error("Streamed TTS requires standalone respond cases");
 }
 const [warmup] = await runSession(base, [{ ...cases[0]!, id: "warmup" }], false, undefined, streamedTts);
-if (mode !== undefined && !streamedTts) {
+if (mode !== undefined && mode !== "" && !streamedTts) {
   const seconds = Number(mode);
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error("Expected positive soak seconds");
   const started = performance.now();

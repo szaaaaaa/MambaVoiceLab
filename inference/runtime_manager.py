@@ -16,6 +16,7 @@ import wave
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -34,20 +35,39 @@ from inference.asr.nemotron_streaming import (
     resolve_sensevoice_dir,
 )
 from inference.model_hub import REPO_ROOT, should_load_heavy_models
+from inference.tts.cosyvoice3_tts import CosyVoice3TTS, cosyvoice3_available
 from inference.tts.qwen3_tts import Qwen3StreamingTTS
 from inference.turn_adapter.predictor import TurnAdapterPredictor
+from inference.turn_adapter.smart_turn import SMART_TURN_MODEL, SmartTurnV3
 from training.registry import CheckpointRegistry
 
 logger = logging.getLogger(__name__)
 
 VALID_TURN_STRATEGIES = ("fixed_silence", "vad_only", "smart_turn", "adapter", "hybrid")
-VALID_TTS_ENGINES = ("melo", "qwen3", "fast")
+VALID_TTS_ENGINES = ("melo", "qwen3", "qwen3_trt", "cosyvoice3", "fast")
+QWEN3_TRT_DIR = REPO_ROOT / "models/tts/qwen3_trt"
 VALID_CHECKPOINT_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".nemo", ".bin")
+
+
+def qwen3_trt_available() -> bool:
+    if not (QWEN3_TRT_DIR / "trt_manifest.json").is_file() or not all(
+        (QWEN3_TRT_DIR / "engines" / f"{name}.engine").is_file()
+        for name in ("code_predictor", "talker_decode", "vocoder_code2wav")
+    ):
+        return False
+    if not all(find_spec(name) for name in ("tensorrt", "faster_qwen3_tts", "qwen_tts", "torch")):
+        return False
+    import torch
+
+    return torch.cuda.is_available()
+
+
 ASR_CHECKPOINT_TO_ENGINE: dict[str, str] = {
     "asr-base-default": "whisper_base",
     "asr-whisper-large-v3-turbo": "whisper_turbo",
     "asr-qwen3-0.6b": "qwen3_asr",
     "asr-sensevoice-onnx": "sensevoice",
+    "asr-x-asr-int8": "x_asr",
 }
 ASR_ENGINE_TO_CHECKPOINT: dict[str, str] = {v: k for k, v in ASR_CHECKPOINT_TO_ENGINE.items()}
 
@@ -117,7 +137,9 @@ class InferenceRuntimeManager:
 
         self.vad_start_threshold = float(vad_cfg.get("threshold_start", 0.5))
         self.vad_end_threshold = float(vad_cfg.get("threshold_end", 0.35))
-        self.turn_strategy = str(turn_cfg.get("strategy", "hybrid"))
+        self.smart_turn: SmartTurnV3 | None = None
+        self.set_turn_strategy(str(turn_cfg.get("strategy", "hybrid")))
+        self.barge_in = "partial"
         self.tts_engine = "qwen3"
 
         heavy_mode = should_load_heavy_models()
@@ -135,6 +157,8 @@ class InferenceRuntimeManager:
         )
         default_adapter = turn_cfg.get("adapter_checkpoint")
         self.melo_tts: Any = None
+        self.qwen3_trt_tts: Any = None
+        self.cosyvoice_tts: CosyVoice3TTS | None = None
 
         if use_onnx_fast_start:
             # Boot lightweight ONNX VAD + TurnGRU immediately, and load SenseVoice + MeloTTS ONNX in parallel.
@@ -194,6 +218,11 @@ class InferenceRuntimeManager:
             ),
             "tts": "tts-melo-onnx" if self.tts_engine == "melo" and self.melo_tts is not None else "tts-qwen3-default",
         }
+        if default_engine in ("cosyvoice3", "qwen3_trt"):
+            try:
+                self.set_tts_engine(default_engine)
+            except ValueError as exc:
+                logger.warning("%s startup failed: %s", default_engine, exc)
         self.sessions: dict[str, SessionRuntimeState] = {}
         self._preload_stop = threading.Event()
         self._preload_lock = threading.Lock()
@@ -231,7 +260,7 @@ class InferenceRuntimeManager:
             self._preload_stop.clear()
 
             tasks: list[tuple[str, Any]] = []
-            if self.tts._model is None and is_hf_model_cached(self.tts.model_id):
+            if self.tts_engine != "qwen3_trt" and self.tts._model is None and is_hf_model_cached(self.tts.model_id):
                 self._preload_states["qwen3_tts"] = "pending"
                 tasks.append(("qwen3_tts", self._preload_qwen3_tts))
             elif self.tts._model is not None:
@@ -283,7 +312,7 @@ class InferenceRuntimeManager:
         return self.preload_status()
 
     def _preload_qwen3_tts(self) -> None:
-        if self._preload_stop.is_set():
+        if self._preload_stop.is_set() or self.tts_engine == "qwen3_trt":
             return
         with self._preload_lock:
             self._preload_states["qwen3_tts"] = "loading"
@@ -319,6 +348,10 @@ class InferenceRuntimeManager:
 
     @property
     def active_tts(self) -> Any:
+        if self.tts_engine == "qwen3_trt":
+            return self.qwen3_trt_tts
+        if self.tts_engine == "cosyvoice3" and self.cosyvoice_tts is not None:
+            return self.cosyvoice_tts
         if self.tts_engine in ("melo", "fast") and self.melo_tts is not None:
             return self.melo_tts
         return self.tts
@@ -370,11 +403,20 @@ class InferenceRuntimeManager:
         if state:
             state.active_cancel_events.pop(generation_tag, None)
 
+    def ensure_smart_turn(self) -> None:
+        if self.smart_turn is None:
+            try:
+                self.smart_turn = SmartTurnV3()
+            except Exception as exc:
+                raise ValueError(f"Smart Turn 模型无法加载：{exc}") from exc
+
     def set_turn_strategy(self, strategy: str) -> str:
         if strategy not in VALID_TURN_STRATEGIES:
             raise ValueError(
                 f"Invalid turn strategy '{strategy}'. Expected one of {VALID_TURN_STRATEGIES}"
             )
+        if strategy == "smart_turn":
+            self.ensure_smart_turn()
         self.turn_strategy = strategy
         return self.turn_strategy
 
@@ -401,9 +443,30 @@ class InferenceRuntimeManager:
                 raise ValueError("SherpaOnnx MeloTTS model is not available on disk")
         if normalized == "qwen3" and should_load_heavy_models() and not self.tts.ensure_loaded():
             raise ValueError("Qwen3-TTS 模型加载失败，请检查本地模型缓存")
+        if normalized == "qwen3_trt" and self.qwen3_trt_tts is None:
+            if not qwen3_trt_available():
+                raise ValueError("Qwen3-TTS TensorRT 未就绪，请检查 CUDA、运行依赖和本地引擎文件")
+            try:
+                from inference.tts.qwen3_trt_tts import Qwen3TensorRTTTS
+
+                self.qwen3_trt_tts = Qwen3TensorRTTTS(trt_dir=QWEN3_TRT_DIR)
+            except Exception as exc:
+                raise ValueError(f"Qwen3-TTS TensorRT 加载失败：{exc}") from exc
+        if normalized == "cosyvoice3" and self.cosyvoice_tts is None:
+            try:
+                self.cosyvoice_tts = CosyVoice3TTS()
+            except Exception as exc:
+                raise ValueError(f"CosyVoice 3 模型加载失败：{exc}") from exc
         self.tts_engine = normalized
         self.tts.force_fast_mode = normalized == "fast"
-        self.active_ids["tts"] = "tts-melo-onnx" if normalized == "melo" else "tts-qwen3-default"
+        self.active_ids["tts"] = {"melo": "tts-melo-onnx", "cosyvoice3": "tts-cosyvoice3-0.5b",
+                                  "qwen3_trt": "tts-qwen3-trt"}.get(
+            normalized, "tts-qwen3-default",
+        )
+        if normalized != "cosyvoice3":
+            self.cosyvoice_tts = None
+        if normalized != "qwen3_trt":
+            self.qwen3_trt_tts = None
         return self.tts_engine
 
     def switch_model(self, target: str, checkpoint_path: str | None) -> None:
@@ -475,6 +538,16 @@ class InferenceRuntimeManager:
                 "notes": "Sherpa-ONNX SenseVoice-Small zero-VRAM CPU multilingual ASR",
             },
             {
+                "checkpoint_id": "asr-x-asr-int8",
+                "model_type": "asr",
+                "path": None,
+                "label": "X-ASR INT8 (160 ms)",
+                "experiment_id": "ASR-X-ASR",
+                "metrics": {},
+                "promoted": "x_asr" in avail_asr,
+                "builtin": True,
+            },
+            {
                 "checkpoint_id": "turn-gru-untrained",
                 "model_type": "turn_adapter",
                 "path": None,
@@ -506,6 +579,26 @@ class InferenceRuntimeManager:
                 "promoted": self.melo_tts is not None,
                 "builtin": True,
                 "notes": "Sherpa-ONNX vits-melo-tts-zh_en CPU low-latency neural voice",
+            },
+            {
+                "checkpoint_id": "tts-qwen3-trt",
+                "model_type": "tts",
+                "path": None,
+                "label": "Qwen3-TTS 0.6B (TensorRT)",
+                "experiment_id": "TTS-QWEN3-TRT",
+                "metrics": {},
+                "promoted": qwen3_trt_available(),
+                "builtin": True,
+            },
+            {
+                "checkpoint_id": "tts-cosyvoice3-0.5b",
+                "model_type": "tts",
+                "path": None,
+                "label": "CosyVoice 3 0.5B",
+                "experiment_id": "TTS-COSYVOICE3",
+                "metrics": {},
+                "promoted": cosyvoice3_available(),
+                "builtin": True,
             },
             {
                 "checkpoint_id": "tts-fast-harmonic",
@@ -639,6 +732,10 @@ class InferenceRuntimeManager:
                     self.set_tts_engine("melo")
                 elif checkpoint_id == "tts-fast-harmonic":
                     self.set_tts_engine("fast")
+                elif checkpoint_id == "tts-cosyvoice3-0.5b":
+                    self.set_tts_engine("cosyvoice3")
+                elif checkpoint_id == "tts-qwen3-trt":
+                    self.set_tts_engine("qwen3_trt")
                 else:
                     self.set_tts_engine("qwen3")
                 self.switch_model(task, target_path)
@@ -764,6 +861,10 @@ class InferenceRuntimeManager:
                     self.set_tts_engine("melo")
                 elif cid == "tts-fast-harmonic":
                     self.set_tts_engine("fast")
+                elif cid == "tts-cosyvoice3-0.5b":
+                    self.set_tts_engine("cosyvoice3")
+                elif cid == "tts-qwen3-trt":
+                    self.set_tts_engine("qwen3_trt")
                 else:
                     self.set_tts_engine("qwen3")
                 self.tts.load_checkpoint(meta["path"])
@@ -913,7 +1014,11 @@ class InferenceRuntimeManager:
         return {"device": "onnx-cpu", "allocated_mb": 0.0, "reserved_mb": 0.0, "total_mb": 0.0}
 
     def models_info(self) -> dict[str, Any]:
-        if self.tts_engine in ("melo", "fast") and self.melo_tts is not None:
+        if self.tts_engine == "qwen3_trt":
+            tts_backend = "qwen3-tts-tensorrt"
+        elif self.tts_engine == "cosyvoice3" and self.cosyvoice_tts is not None:
+            tts_backend = f"cosyvoice3-{self.cosyvoice_tts.device}"
+        elif self.tts_engine in ("melo", "fast") and self.melo_tts is not None:
             tts_backend = "sherpa-onnx-melo"
         elif self.tts.force_fast_mode:
             tts_backend = "fast-harmonic"
@@ -933,6 +1038,10 @@ class InferenceRuntimeManager:
             should_load_heavy_models() and is_hf_model_cached(self.tts.model_id)
         ):
             available_tts_engines.append("qwen3")
+        if self.cosyvoice_tts is not None or cosyvoice3_available():
+            available_tts_engines.append("cosyvoice3")
+        if self.qwen3_trt_tts is not None or qwen3_trt_available():
+            available_tts_engines.append("qwen3_trt")
 
         return {
             "vad": {"backend": self.vad.backend_name},
@@ -951,14 +1060,16 @@ class InferenceRuntimeManager:
                 "active_id": self.active_ids.get("turn_adapter"),
                 "strategy": self.turn_strategy,
                 "params": self.turn_adapter.parameter_count(),
+                "smart_turn": {"model": SMART_TURN_MODEL.name, "available": SMART_TURN_MODEL.is_file(),
+                               "loaded": self.smart_turn is not None},
             },
             "tts": {
-                "model_id": self.tts.model_id,
+                "model_id": self.active_tts.model_id if self.tts_engine == "cosyvoice3" else self.tts.model_id,
                 "backend": tts_backend,
                 "engine": self.tts_engine,
                 "available_engines": available_tts_engines,
                 "sample_rate": self.active_tts.sample_rate,
-                "checkpoint": self.tts.checkpoint_path,
+                "checkpoint": self.cosyvoice_tts.checkpoint_path if self.cosyvoice_tts else self.tts.checkpoint_path,
                 "active_id": self.active_ids.get("tts"),
             },
         }

@@ -41,7 +41,7 @@
 | **流式语音识别 (ASR)** | `nvidia/nemotron-speech-streaming-en-0.6b`（WSL2/AutoDL）<br>`openai/whisper-base` / `whisper-small` + LoRA（Win 原生多语种） | 流式 Partial/Final 识别 + 冻结 Encoder 多层因果特征提取 |
 | **全双工轮次与打断模型** | 自研 `CausalTurnGRU`（PyTorch，约 34K–315K 参数，默认 2×128 = `215,686` 参数） | 融合 Encoder 特征与播放状态，实时输出 `Completion` / `Floor Taking` / `Backchannel` 三头概率 |
 | **流式语音合成 (TTS)** | `Qwen/Qwen3-TTS-12Hz-0.6B` (`qwen-tts==0.1.1`) + 快速低延迟备选引擎 | 本地音色克隆、少样本说话人微调加载与句级流式合成 |
-| **微调与云端流式数据** | `peft==0.22.0` + `transformers==4.57.3` + `datasets` (`streaming=True`) + Google Drive | 零本地数据集囤积；支持 ASR LoRA 微调与 TTS 说话人微调 |
+| **微调与数据读取** | `peft==0.22.0` + `transformers==4.57.3` + `datasets` (`streaming=True`) + Google Drive | 本地语料统一分类存入 `data/`，支持流式读取和云端微调 |
 | **科学评测与质量保障** | `jiwer==4.0.0` + `pytest` + `ruff` + `mypy` | 自动化计算 WER/CER、EOT F1/误截断率、因果等价断言与 GPU 性能快照 |
 
 ### 2.2 热插拔 Pi `/voice` 插件与共享核心包（Layer 2）

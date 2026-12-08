@@ -1,11 +1,17 @@
-# Datasets & Audio Corpus Directory
+# 数据存放规范
 
-此目录用于存放离线训练、微调与系统级基准测试所需的公开数据集、合成语音与经明确授权采集的对话数据。
-根据隐私与安全规范（参见 `docs/live/VoiceAgent_PRD.md` §8.3），原始音频与数据文件不纳入 Git 版本控制。
+仓库内落盘的项目数据一律分类存入 `data/`（本机 `D:\voice-agent\data`）。这包括自采录音、下载或生成的语料、标注、处理后样本、特征、划分清单和 Benchmark 音频。训练和评测命令显式传入对应的数据目录。[PRD 数据存储规则](../docs/live/VoiceAgent_PRD.md#41-数据存储与防泄漏硬约束) · [Benchmark v2.1](../docs/live/VoiceAgent_Benchmark_v2.md)
 
-## 推荐子目录约定
+## 目录分类
 
-- `data/raw/`：原始公开数据集或经授权录音（只读归档）
-- `data/processed/`：统一重采样（16 kHz 单声道 PCM）、切分与对齐后的特征/标注数据
-- `data/splits/`：按完整会话（Session-level）严格划分的 `train` / `val` / `test` 清单（JSONL）
-- `data/eval_sets/`：冻结的独立评测基准集（禁止用于训练或阈值调参）
+| 目录 | 内容 |
+| --- | --- |
+| `data/raw/<来源>/` | 下载的原始公开语料、压缩包与分片，保留来源和版本 |
+| `data/recordings/<录制项目>/` | 自采原始音频、任务表、人工标注与校对导出，项目内按用途和会话区分 |
+| `data/processed/<数据集>/` | 重采样、切分、对齐和增强后的训练样本、特征和模型所需标签 |
+| `data/splits/<数据集>/` | 按完整会话或说话人划分的 `train`、`val`、`test` 清单 |
+| `data/eval_sets/<模块>/<数据集>/` | ASR、TTS、系统回放和设备回环等评测输入，包括音频、任务、标注和清单 |
+
+录音工具默认写入 `data/recordings/personal-asr/`，可用 `--root data/recordings/<录制项目>` 指定其他项目。确认用于 Benchmark 的导出后，将音频和清单作为一个目录登记到 `data/eval_sets/` 下对应模块。冻结的验收集保持只读，与训练、调参和回归数据隔离。迁移已有数据时保持清单内的相对路径，校验音频哈希，再更新使用该清单的命令或引用。
+
+独立的实验报告、指标和日志放入 `outputs/`，模型权重放入 `models/`。当前有些 Benchmark 命令会把音频和报告写入同一目录，此时整次运行放在 `data/eval_sets/<模块>/runs/<运行名>/`，报告可单独归档到 `outputs/`。实际数据内容由 `.gitignore` 排除。公开语料仍可流式读取，生成的本地样本、特征和清单按上表存放。云端训练或备份沿用 `data/` 下的相对目录结构。

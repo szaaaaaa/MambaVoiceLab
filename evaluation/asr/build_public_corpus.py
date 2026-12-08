@@ -18,7 +18,7 @@ from scipy.signal import resample_poly
 from evaluation.asr.build_ascend_corpus import verify_ascend
 from evaluation.asr.build_qwen3_corpus import DEFAULT_CORPUS, read_rows, sha256, verify, verify_wav
 
-COMBINED_CORPUS = Path("outputs/qwen3-asr-public-v2")
+COMBINED_CORPUS = Path("data/eval_sets/asr/qwen3-asr-public-v2")
 VIEWER = "https://datasets-server.huggingface.co"
 HUB = "https://huggingface.co/datasets"
 

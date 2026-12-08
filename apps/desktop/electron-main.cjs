@@ -1,15 +1,15 @@
 /**
  * Standalone Electron desktop main process for VoiceAgent.
  * - Auto-spawns and supervises the local Python speech inference server (127.0.0.1:8765)
- * - Loads built dist/renderer/index.html directly (zero dev server required) or HMR dev URL
- * - Registers Alt+Space global Push-to-Talk shortcut & native JSONL log export dialog
+ * - Loads the latency recorder from the local backend or the HMR dev URL
+ * - Exports latency timing as JSONL through a native save dialog
  * - Supports VOICE_AGENT_SMOKE_TEST=1 for automated headless startup verification
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, session } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, session } = require("electron");
 
 const ROOT_DIR = path.resolve(__dirname, "../..");
 const HOST = process.env.VOICE_AGENT_WS_HOST || "127.0.0.1";
@@ -17,7 +17,9 @@ const PORT = Number(process.env.VOICE_AGENT_WS_PORT || 8765);
 const BASE_URL = `http://${HOST}:${PORT}`;
 
 // Isolate Electron userData cache inside the workspace so parallel/repeated launches never lock.
-app.setPath("userData", path.join(ROOT_DIR, ".electron-userdata"));
+app.setPath("userData", process.env.VOICE_AGENT_SMOKE_TEST === "1"
+  ? path.join(ROOT_DIR, ".electron-userdata", "smoke")
+  : path.join(ROOT_DIR, ".electron-userdata"));
 
 let mainWin = null;
 let backendProc = null;
@@ -86,14 +88,14 @@ async function startBackend(loadHeavy = heavyModelsEnabled) {
 function createWindow() {
   const isSmoke = process.env.VOICE_AGENT_SMOKE_TEST === "1";
   mainWin = new BrowserWindow({
-    width: 1180,
-    height: 820,
-    minWidth: 900,
-    minHeight: 640,
+    width: 1240,
+    height: 700,
+    minWidth: 600,
+    minHeight: 430,
     show: !isSmoke,
-    backgroundColor: "#0b0f17",
+    backgroundColor: "#f6f7f3",
     icon: path.join(__dirname, "assets", "voiceagent.ico"),
-    title: "VoiceAgent — 语音算法实验与观测工作台",
+    title: "VoiceAgent · 语音延迟记录",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -120,14 +122,30 @@ function createWindow() {
         await new Promise((r) => setTimeout(r, 1000));
         const title = await mainWin.webContents.executeJavaScript("document.title");
         const snapshot = await mainWin.webContents.executeJavaScript(
-          "({ hasRoot: Boolean(document.getElementById('root') && document.getElementById('root').innerText.includes('VoiceAgent')), hasDesktopBridge: Boolean(window.voiceAgentDesktop && window.voiceAgentDesktop.isElectron), hasWorkbenchTabs: Boolean(document.getElementById('root') && document.getElementById('root').innerText.includes('实时信号示波') && document.getElementById('root').innerText.includes('模型热插拔') && document.getElementById('root').innerText.includes('A/B 盲测实验')), textLen: (document.getElementById('root')?.innerText || '').length })",
+          "({ hasRoot: document.querySelector('h1')?.textContent === '语音延迟记录', hasDesktopBridge: Boolean(window.voiceAgentDesktop?.isElectron), hasControls: [...document.querySelectorAll('button')].map((button) => button.textContent).join('/') === '开始记录/导出日志' })",
         );
+        const records = await mainWin.webContents.executeJavaScript(`(async () => {
+          const button = document.querySelector("button.primary");
+          if (!button) return false;
+          const deadline = Date.now() + 4500;
+          async function waitFor(state) {
+            while (Date.now() < deadline) {
+              if (document.querySelector(".status")?.classList.contains(state)) return true;
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            return false;
+          }
+          button.click();
+          if (!await waitFor("recording")) return false;
+          button.click();
+          return waitFor("stopped");
+        })()`);
         const healthy = await isBackendHealthy();
-        const report = JSON.stringify({ smoke: "ok", url: targetUrl, title, ...snapshot, backendHealthy: healthy });
+        const report = JSON.stringify({ smoke: "ok", url: targetUrl, title, ...snapshot, records, backendHealthy: healthy });
         process.stdout.write(`${report}\n`);
-        fs.writeFileSync(path.join(ROOT_DIR, ".electron-userdata", "smoke-result.json"), report, "utf8");
+        fs.writeFileSync(path.join(app.getPath("userData"), "smoke-result.json"), report, "utf8");
         stopBackend();
-        app.exit(snapshot.hasRoot && snapshot.hasDesktopBridge && snapshot.hasWorkbenchTabs && healthy ? 0 : 1);
+        app.exit(snapshot.hasRoot && snapshot.hasDesktopBridge && snapshot.hasControls && records && healthy ? 0 : 1);
       } catch (err) {
         process.stderr.write(`SMOKE_FAIL ${String(err)}\n`);
         stopBackend();
@@ -154,47 +172,29 @@ function registerIpc() {
     heavyModelsEnabled,
   }));
 
-  ipcMain.handle("desktop:restart-backend", async (_ev, opts = {}) => {
-    stopBackend();
-    await new Promise((r) => setTimeout(r, 300));
-    const ok = await startBackend(Boolean(opts.loadHeavy));
-    return { ok, heavyModelsEnabled };
-  });
-
   ipcMain.handle("desktop:export-logs", async (_ev, jsonlContent) => {
     if (!mainWin) return { saved: false };
+    const logsDir = path.join(ROOT_DIR, "outputs");
+    await fs.promises.mkdir(logsDir, { recursive: true });
     const res = await dialog.showSaveDialog(mainWin, {
-      title: "Export VoiceAgent Experiment Logs",
-      defaultPath: path.join(ROOT_DIR, `voiceagent_logs_${Date.now()}.jsonl`),
-      filters: [{ name: "JSON Lines", extensions: ["jsonl", "json"] }],
+      title: "导出语音延迟日志",
+      defaultPath: path.join(logsDir, `voiceagent-latency-${Date.now()}.jsonl`),
+      filters: [{ name: "JSON Lines", extensions: ["jsonl"] }],
     });
     if (res.canceled || !res.filePath) return { saved: false };
-    fs.writeFileSync(res.filePath, String(jsonlContent || ""), "utf8");
+    await fs.promises.writeFile(res.filePath, String(jsonlContent || ""), "utf8");
     return { saved: true, path: res.filePath };
   });
 
-  ipcMain.handle("desktop:toggle-devtools", () => {
-    if (mainWin) mainWin.webContents.toggleDevTools();
-  });
 }
 
 app.whenReady().then(async () => {
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    const url = webContents.getURL();
-    const isLocal = url.startsWith("http://127.0.0.1") || url.startsWith("file://");
-    callback(isLocal && (permission === "media" || permission === "audioCapture"));
-  });
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 
   registerIpc();
   await session.defaultSession.clearCache();
   await startBackend(heavyModelsEnabled);
   createWindow();
-
-  if (process.env.VOICE_AGENT_SMOKE_TEST !== "1") {
-    globalShortcut.register("Alt+Space", () => {
-      mainWin?.webContents.send("desktop:ptt-toggle");
-    });
-  }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -202,7 +202,6 @@ app.whenReady().then(async () => {
 });
 
 app.on("will-quit", () => {
-  globalShortcut.unregisterAll();
   stopBackend();
 });
 

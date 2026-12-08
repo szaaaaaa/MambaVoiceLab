@@ -14,6 +14,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib.util import find_spec
 from typing import Any
 from uuid import uuid4
 
@@ -43,6 +44,7 @@ class _PlaybackSegment:
     char_end: int
     sentence_index: int | None = None
     consumed_samples: int = 0
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +120,45 @@ class _CaptureResampler:
         return output
 
 
+class _WebRtcFrontend:
+    def __init__(self, rate: int) -> None:
+        from pywebrtc_audio import AudioProcessor
+
+        settings = dict(sample_rate=rate, noise_suppression=True, auto_gain_control=True, agc_max_gain_db=6.0)
+        self._processor = AudioProcessor(**settings, echo_cancellation=True)
+        self._headphones_processor = AudioProcessor(**settings)
+        self._rate = rate
+        self._lock = threading.Lock()
+        self._render_rate = rate
+        self._resampler: _CaptureResampler | None = None
+        self._pending = np.empty(0, dtype=np.float32)
+        self._playout_delay = 0.0
+
+    def render(self, pcm: np.ndarray, rate: int, delay: float = 0.0) -> None:
+        with self._lock:
+            if rate != self._render_rate:
+                self._render_rate = rate
+                self._resampler = _CaptureResampler(rate, self._rate) if rate != self._rate else None
+                self._pending = np.empty(0, dtype=np.float32)
+            reference = self._resampler.process(pcm) if self._resampler else pcm
+            # shortcut: bound callback skew with a FIFO; use sample timestamps if device tests show drift.
+            self._pending = np.concatenate((self._pending, reference))[-self._rate // 10:]
+            self._playout_delay = delay
+
+    def capture(self, pcm: np.ndarray, delay: float, *, aec_active: bool) -> np.ndarray:
+        with self._lock:
+            if not aec_active:
+                self._pending = np.empty(0, dtype=np.float32)
+                return self._headphones_processor.process(pcm)
+            count = min(pcm.size, self._pending.size)
+            reference = np.zeros_like(pcm)
+            reference[:count] = self._pending[:count]
+            self._pending = self._pending[count:]
+            device_delay = self._playout_delay + delay
+            self._processor.stream_delay_ms = max(0, min(500, round(device_delay * 1000)))
+            return self._processor.process(pcm, reference)
+
+
 class LocalAudioDaemon:
     """Thread-safe local audio capture & playback controller with sample-accurate cursor."""
 
@@ -136,6 +177,7 @@ class LocalAudioDaemon:
         self.aec_enabled = aec_enabled
         self.headphones = False
         self.headless = headless
+        self._webrtc_frontend: _WebRtcFrontend | None = None
 
         self._lock = threading.Lock()
         self._queue: deque[_PlaybackSegment] = deque()
@@ -149,6 +191,9 @@ class LocalAudioDaemon:
         self._last_spk_rms_db: float = -90.0
         self._last_mic_rms_db: float = -90.0
         self._capture_t0: float = time.perf_counter()
+        self._capture_epoch_ms = time.time_ns() / 1e6
+        self._trace_onsets: deque[tuple[str, int, float]] = deque(maxlen=256)
+        self._last_trace_onset: tuple[str, int] | None = None
 
         self._in_stream: Any = None
         self._out_stream: Any = None
@@ -167,6 +212,20 @@ class LocalAudioDaemon:
     @property
     def aec_active(self) -> bool:
         return self.aec_enabled and not self.headphones
+
+    def set_audio_frontend(self, frontend: str) -> None:
+        if frontend == "legacy":
+            self._webrtc_frontend = None
+        elif frontend == "webrtc" and find_spec("pywebrtc_audio") is not None:
+            self._webrtc_frontend = _WebRtcFrontend(self.input_sample_rate)
+        else:
+            raise ValueError(f"音频预处理方案不可用：{frontend}")
+
+    def audio_frontend_info(self) -> dict[str, str | list[str]]:
+        return {
+            "engine": "webrtc" if self._webrtc_frontend is not None else "legacy",
+            "available_engines": ["legacy", "webrtc"] if find_spec("pywebrtc_audio") else ["legacy"],
+        }
 
     @property
     def last_levels(self) -> tuple[float, float]:
@@ -193,6 +252,7 @@ class LocalAudioDaemon:
         self.stop_capture()
         self._on_frame = on_frame
         self._capture_t0 = time.perf_counter()
+        self._capture_epoch_ms = time.time_ns() / 1e6
         self._capture_active = True
 
         if self.headless:
@@ -218,8 +278,12 @@ class LocalAudioDaemon:
                     end = mono.size - mono.size % self.frame_samples
                     pending = mono[end:].copy()
                     pts_ms = (time.perf_counter() - self._capture_t0) * 1000.0
+                    capture_delay = (
+                        max(0.0, _time_info.currentTime - _time_info.inputBufferAdcTime)
+                        if self._webrtc_frontend is not None else 0.0
+                    )
                     for offset in range(0, end, self.frame_samples):
-                        processed = self._apply_aec_attenuation(mono[offset : offset + self.frame_samples])
+                        processed = self._apply_aec_attenuation(mono[offset : offset + self.frame_samples], capture_delay)
                         rms_db = compute_rms_db(processed)
                         with self._lock:
                             self._last_mic_rms_db = rms_db
@@ -305,12 +369,23 @@ class LocalAudioDaemon:
             last_err: Exception | None = None
             for sr, ch in candidates:
                 try:
-                    def _make_out_cb(channels: int) -> Callable[..., None]:
+                    def _make_out_cb(channels: int, rate: int) -> Callable[..., None]:
                         def _out_cb(outdata: np.ndarray, frames: int, _time_info: Any, status: Any) -> None:
-                            buf = self._pull_output_samples(frames, output_underflow=bool(status.output_underflow))
+                            dac_delay = (
+                                max(0.0, _time_info.outputBufferDacTime - _time_info.currentTime)
+                                if _time_info is not None else 0.0
+                            )
+                            buf = self._pull_output_samples(
+                                frames,
+                                output_underflow=bool(status.output_underflow),
+                                output_start_ms=time.time_ns() / 1e6 + dac_delay * 1000,
+                            )
                             outdata[:, 0] = buf
                             if channels > 1:
                                 outdata[:, 1] = buf
+                            frontend = self._webrtc_frontend
+                            if frontend is not None and self.aec_active:
+                                frontend.render(buf, rate, dac_delay)
                         return _out_cb
 
                     stream = sd.OutputStream(
@@ -319,7 +394,7 @@ class LocalAudioDaemon:
                         channels=ch,
                         dtype="float32",
                         device=output_device,
-                        callback=_make_out_cb(ch),
+                        callback=_make_out_cb(ch, sr),
                     )
                     stream.start()
                     self._out_stream = stream
@@ -347,6 +422,7 @@ class LocalAudioDaemon:
         sample_rate: int | None = None,
         output_device: int | str | None = None,
         sentence_index: int | None = None,
+        trace_id: str | None = None,
     ) -> HardwarePlaybackCursor:
         if not self.ensure_output_stream(output_device=output_device):
             raise RuntimeError("无法打开扬声器，请检查系统默认音频输出设备。")
@@ -375,6 +451,7 @@ class LocalAudioDaemon:
                     char_start=char_start,
                     char_end=max(char_start, char_end),
                     sentence_index=sentence_index,
+                    trace_id=trace_id,
                 )
             )
             if self._mode == "idle":
@@ -425,9 +502,22 @@ class LocalAudioDaemon:
         with self._lock:
             return self._cursor_locked()
 
+    def capture_timestamp_ms(self, pts_ms: float) -> float:
+        return self._capture_epoch_ms + pts_ms
+
+    def take_trace_onsets(self) -> list[tuple[str, int, float]]:
+        with self._lock:
+            onsets = list(self._trace_onsets)
+            self._trace_onsets.clear()
+            return onsets
+
     def drain_software_output(self, num_samples: int, *, spans: list[SoftwarePlaybackSpan] | None = None) -> np.ndarray:
         """Advances playback queue deterministically in headless tests without hardware."""
-        return self._pull_output_samples(num_samples, spans)
+        pcm = self._pull_output_samples(num_samples, spans)
+        frontend = self._webrtc_frontend
+        if frontend is not None and self.aec_active:
+            frontend.render(pcm, self._out_sample_rate)
+        return pcm
 
     def close(self) -> None:
         self.stop_capture()
@@ -441,9 +531,12 @@ class LocalAudioDaemon:
             except Exception:
                 pass
 
-    def _apply_aec_attenuation(self, mic_f32: np.ndarray) -> np.ndarray:
-        # shortcut: energy-domain ducking gate using speaker reference RMS; upgrade to WebRTC AEC3
-        # when open-air loud speaker playback causes residual echo bleed.
+    def _apply_aec_attenuation(self, mic_f32: np.ndarray, capture_delay: float = 0.0) -> np.ndarray:
+        if not self.aec_enabled:
+            return mic_f32
+        frontend = self._webrtc_frontend
+        if frontend is not None:
+            return frontend.capture(mic_f32, capture_delay, aec_active=self.aec_active)
         if not self.aec_active:
             return mic_f32
         with self._lock:
@@ -462,6 +555,7 @@ class LocalAudioDaemon:
         spans: list[SoftwarePlaybackSpan] | None = None,
         *,
         output_underflow: bool | None = None,
+        output_start_ms: float | None = None,
     ) -> np.ndarray:
         out = np.zeros(frames, dtype=np.float32)
         with self._lock:
@@ -484,6 +578,14 @@ class LocalAudioDaemon:
                 take = min(frames - written, remaining)
                 chunk = seg.pcm_f32[seg.consumed_samples : seg.consumed_samples + take]
                 out[written : written + take] = chunk * self._gain
+                if output_start_ms is not None and seg.trace_id is not None and seg.sentence_index is not None:
+                    key = (seg.trace_id, seg.sentence_index)
+                    if key != self._last_trace_onset:
+                        audible = np.flatnonzero(np.abs(out[written : written + take]) > 0.005)
+                        if audible.size:
+                            onset_ms = output_start_ms + (written + int(audible[0])) * 1000 / self._out_sample_rate
+                            self._trace_onsets.append((*key, onset_ms))
+                            self._last_trace_onset = key
                 if spans is not None:
                     spans.append(SoftwarePlaybackSpan(written, written + take, seg.generation_id, seg.sentence_index))
                 seg.consumed_samples += take

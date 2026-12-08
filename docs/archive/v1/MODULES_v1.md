@@ -1,6 +1,6 @@
 # VoiceAgent 模块功能与接口设计说明书
 
-本文档基于 [PRD V1.0](live/VoiceAgent_PRD.md) 第 4–9 章及目录结构规范，逐一明确全系统 **9 大核心模块**的职责边界、需求映射（FR-01 ~ FR-36）、状态机设计、核心 TypeScript / Python 接口契约及异常处理规则。
+本文档基于 [PRD V1.0](VoiceAgent_PRD_v1.md) 第 4–9 章及目录结构规范，逐一明确全系统 **9 大核心模块**的职责边界、需求映射（FR-01 ~ FR-36）、状态机设计、核心 TypeScript / Python 接口契约及异常处理规则。
 
 ---
 
@@ -187,7 +187,7 @@ stateDiagram-v2
 
 ## 6. 通信协议与全链路指标包（`packages/protocol` & `packages/metrics`）
 
-- **`packages/protocol`**：定义 TypeScript 与 Python 共享的消息信封、15+ WebSocket 事件类型、二进制音频帧编解码器，以及核心防串台校验器 `isEventActive(sessionId, turnId, generationId)`（详见 [PROTOCOL.md](PROTOCOL.md)）。
+- **`packages/protocol`**：定义 TypeScript 与 Python 共享的消息信封、15+ WebSocket 事件类型、二进制音频帧编解码器，以及核心防串台校验器 `isEventActive(sessionId, turnId, generationId)`（详见 [V1 协议规范](PROTOCOL_v1.md)）。
 - **`packages/metrics`**：
   - 按 `turnId` 采集全链路时间戳：`t_vad_start` → `t_vad_end` → `t_asr_final` → `t_turn_commit` → `t_llm_first_token` → `t_tts_first_chunk` → `t_playback_first_sample`；
   - 分别统计各阶段**纯模型计算时间**与**队列等待时间**，自动标注冷启动（首轮）与热启动，计算 P50 / P95 分位数；

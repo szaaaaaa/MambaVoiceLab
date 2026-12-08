@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
-from inference.tts.base import TTSChunk
+from inference.tts.base import TTSChunk, chunk_pcm16
 
 
 class SherpaOnnxTTS:
@@ -78,32 +78,7 @@ class SherpaOnnxTTS:
         t0 = time.perf_counter()
         wav = await asyncio.to_thread(self.generate_pcm16, cleaned)
 
-        total_samples = wav.size
-        if total_samples == 0:
-            return
-        total_chars = len(cleaned)
-        chunk_idx = 0
-        offset = 0
-
-        while offset < total_samples:
-            if cancel_event is not None and cancel_event.is_set():
-                return
-            end = min(total_samples, offset + self.chunk_samples)
-            piece = wav[offset:end]
-            char_start = base_char_start + int((offset / total_samples) * total_chars)
-            char_end = base_char_start + int((end / total_samples) * total_chars)
-            duration_ms = (piece.size / self.sample_rate) * 1000.0
-            ttfa_ms = (time.perf_counter() - t0) * 1000.0 if chunk_idx == 0 else 0.0
-
-            yield TTSChunk(
-                chunk_index=chunk_idx,
-                pcm16=piece,
-                sample_rate=self.sample_rate,
-                char_start=char_start,
-                char_end=max(char_start, char_end),
-                duration_ms=duration_ms,
-                ttfa_ms=ttfa_ms,
-            )
-            chunk_idx += 1
-            offset = end
-            await asyncio.sleep(0)
+        async for chunk in chunk_pcm16(
+            wav, self.sample_rate, self.chunk_samples, len(cleaned), base_char_start, t0, cancel_event,
+        ):
+            yield chunk

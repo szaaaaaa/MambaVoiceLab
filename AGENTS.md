@@ -36,3 +36,7 @@ ASR 离线 A/B 和 Pi 软件实时回放可通过 `python -m evaluation.runner` 
 后续排查出新问题时，统一追加到 `docs/live/bugs.md`：
 - **正文**：按语音流水线环节归类（音频采集与播放 / 语音识别 ASR / 语音合成 TTS / 回声消除 / 轮次控制与交互状态管理），每条必须标注发现/记录日期（`YYYY-MM-DD`，格式如 `**B16**（2026-12-01）｜...`），并仅用**一句话通顺自然地描述现象**，不堆砌技术名词。
 - **附录**：文末附录表格同步记录对应**日期**、代码路径、技术根因与修复方案供查阅。
+
+## 3. 数据目录规范
+
+仓库内落盘的项目数据一律按 [data/README.md](data/README.md) 分类存入 `data/`。自采录音和标注进 `data/recordings/`，公开语料归档进 `data/raw/`，处理后的训练数据进 `data/processed/`，划分清单进 `data/splits/`，Benchmark 语料和音频进 `data/eval_sets/`。实验报告、指标和日志进 `outputs/`。

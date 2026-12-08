@@ -14,12 +14,14 @@ import torch
 import uvicorn
 
 from evaluation.asr.build_qwen3_corpus import sha256
+from evaluation.end_to_end import REPLAY_ASR_ENGINES, REPLAY_TTS_ENGINES
 from evaluation.end_to_end.windows_gpu_memory import INTERVAL_SECONDS
 from evaluation.end_to_end.windows_gpu_memory import collect as collect_gpu_memory
 from inference.audio_io import SoftwarePlaybackSpan
 
 
-async def serve(asr_engine, tts_engine, ready_path, config=None, language="zh", wddm_gpu_memory=True):
+async def serve(asr_engine, tts_engine, ready_path, config=None, language="zh", wddm_gpu_memory=True,
+                audio_frontend="legacy", turn_strategy=None, barge_in=None):
     os.environ.update(
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
@@ -42,6 +44,11 @@ async def serve(asr_engine, tts_engine, ready_path, config=None, language="zh", 
     app.router.routes[:] = [route for route in app.router.routes if route.name != "desktop_ui"]
     runtime = app.state.runtime
     daemon = app.state.audio_daemon
+    daemon.set_audio_frontend(audio_frontend)
+    if turn_strategy is not None:
+        runtime.set_turn_strategy(turn_strategy)
+    if barge_in is not None:
+        runtime.barge_in = barge_in
     runtime.asr.switch_backend(asr_engine, load_weights=True)
     if runtime.asr.asr_engine != asr_engine or runtime.asr.active_backend == "unloaded":
         raise RuntimeError(f"ASR engine not loaded: {asr_engine}")
@@ -168,11 +175,15 @@ async def serve(asr_engine, tts_engine, ready_path, config=None, language="zh", 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--asr", choices=("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice"), required=True)
-    parser.add_argument("--tts", choices=("melo", "qwen3"), required=True)
+    parser.add_argument("--asr", choices=REPLAY_ASR_ENGINES, required=True)
+    parser.add_argument("--tts", choices=REPLAY_TTS_ENGINES, required=True)
     parser.add_argument("--ready", type=Path, required=True)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--language", choices=("zh", "en"), default="zh")
     parser.add_argument("--no-wddm-gpu-memory", action="store_true")
+    parser.add_argument("--audio-frontend", choices=("legacy", "webrtc"), default="legacy")
+    parser.add_argument("--turn-strategy")
+    parser.add_argument("--barge-in", choices=("partial", "final"))
     args = parser.parse_args()
-    asyncio.run(serve(args.asr, args.tts, args.ready, args.config, args.language, not args.no_wddm_gpu_memory))
+    asyncio.run(serve(args.asr, args.tts, args.ready, args.config, args.language, not args.no_wddm_gpu_memory,
+                      args.audio_frontend, args.turn_strategy, args.barge_in))

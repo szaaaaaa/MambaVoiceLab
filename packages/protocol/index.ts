@@ -38,6 +38,7 @@ export type ProtocolEventType =
   | "vad.state"
   | "asr.partial"
   | "asr.final"
+  | "latency.mark"
   | "turn.prediction"
   | "turn.commit"
   | "agent.delta"
@@ -58,6 +59,7 @@ export interface EventPayloadMap {
     sample_rate: number;
     role?: ClientRole;
     audio_mode?: AudioMode;
+    latency_trace_version?: 1;
     playback_profile?: PlaybackProfile;
     input_device?: number | string | null;
     output_device?: number | string | null;
@@ -114,6 +116,11 @@ export interface EventPayloadMap {
     audio_end_pts_ms: number;
     compute_ms: number;
     model_id?: string;
+    trace_id?: string;
+  };
+  "latency.mark": {
+    trace_id: string;
+    stage: "asr_received" | "submitted" | "llm_text" | "tool" | "finished" | "ignored" | "cancelled" | "error";
   };
   "turn.prediction": {
     p_completion: number;
@@ -170,6 +177,8 @@ export interface EventPayloadMap {
     char_end: number;
     generation_tag: number;
     speaker_profile: string;
+    trace_id?: string;
+    intro_only?: boolean;
   };
   "tts.chunk": {
     sentence_index: number;

@@ -2,7 +2,14 @@
 
 本目录保存 VoiceAgent 在架构演进过程中已退役的历史需求与技术设计文档，仅供版本溯源与设计对比参考，**不再作为当前开发与实验的执行依据**。
 
-当前生效的权威 PRD 与技术规范请查阅 **[`docs/live/`](../live/)**，实测实验记录请查阅 **[`docs/experiments/`](../experiments/)**。
+现行文档和实测报告见 [文档索引](../README.md)。
+
+## 早期评测设计与开发路线
+
+| 历史文档 | 用于查阅 | 现行入口 |
+|---|---|---|
+| [Benchmark v1.0](VoiceAgent_Benchmark_v1.md) | 初版的评测范围、语料调研和待实现方案 | [Benchmark v2.1](../live/VoiceAgent_Benchmark_v2.md) |
+| [V2 初期开发与实验路线](V2_INITIAL_ROADMAP.md) | Pi 扩展、语音内核、工作台和微调的初期里程碑 | [开发与微调实验指南](../live/DEVELOPMENT_AND_EXPERIMENTS.md) |
 
 ---
 

@@ -38,4 +38,4 @@
 - `python -m evaluation.asr.replay_realtime --out outputs/b14-b15/asr-after.json`：使用相同缓存 PCM；同时调用 ASR 与 Turn-taking / Pause Handling 指标。
 - `VOICE_AGENT_REPLAY_REPORT=1 npm test -- tests/ts/pi-voice.test.ts`：输出 `BARGE_REPLAY` 和 `PROFILE_REPLAY`；基线的新增断言预期失败。Python `tests/test_realtime_asr_input.py -k local_ws_adaptive` 以同一环境变量输出 `EOT_REPLAY`。
 - `python -m evaluation.end_to_end.run_voice_reply_replay --out outputs/b14-b15/reply-after.json`：输出 TTFA、TTS RTF、回环 CER、近似端到端延迟和峰值显存；基线代码运行同一脚本，并传 `--engine qwen3` 重现旧控制器的显式覆写。
-- 用基线工作树导入 `inference`；`HF_HOME` 与 `outputs/asr-realtime-corpus` 指向相同的本地目录。原始结果保存在 `outputs/b14-b15/`。
+- 用基线工作树导入 `inference`；`HF_HOME` 与 `data/eval_sets/asr/asr-realtime-corpus` 指向相同的本地目录。原始结果保存在 `outputs/b14-b15/`。

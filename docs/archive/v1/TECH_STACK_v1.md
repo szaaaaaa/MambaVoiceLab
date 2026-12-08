@@ -1,6 +1,6 @@
 # VoiceAgent 技术栈选型与系统架构规范
 
-本文档基于 [产品需求文档 (PRD V1.0)](live/VoiceAgent_PRD.md)，明确 VoiceAgent 全栈技术选型、版本基线、跨语言协作边界、消费级 GPU（8 GB VRAM）显存分配预算以及端到端低延迟设计准则。
+本文档基于 [产品需求文档 (PRD V1.0)](VoiceAgent_PRD_v1.md)，明确 VoiceAgent 全栈技术选型、版本基线、跨语言协作边界、消费级 GPU（8 GB VRAM）显存分配预算以及端到端低延迟设计准则。
 
 ---
 

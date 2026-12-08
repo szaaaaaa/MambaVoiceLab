@@ -173,7 +173,7 @@ class ProxyVoiceLoop:
         asr_language: str = "zh",
         asr_model: str = "openai/whisper-base",
         tts_model: str = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        out_dir: Path = REPO_ROOT / "outputs" / "proxy_loop",
+        out_dir: Path = REPO_ROOT / "data" / "eval_sets" / "system" / "runs" / "proxy_loop",
         play_audio: bool = False,
         disable_pi_cli: bool = False,
     ) -> None:
@@ -382,7 +382,7 @@ def main() -> None:
     parser.add_argument(
         "--out-dir",
         type=str,
-        default=str(REPO_ROOT / "outputs" / "proxy_loop"),
+        default=str(REPO_ROOT / "data" / "eval_sets" / "system" / "runs" / "proxy_loop"),
         help="输出 WAV 目录",
     )
     parser.add_argument("--play", action="store_true", help="合成后直接通过扬声器播放")

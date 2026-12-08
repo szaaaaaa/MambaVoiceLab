@@ -185,16 +185,27 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       audio_start_pts_ms: 100,
       audio_end_pts_ms: 1200,
       compute_ms: 25,
+      trace_id: "trace-2",
     });
     expect(host.sentUserMessages).toHaveLength(1);
     expect(host.sentUserMessages[0]!.content).toBe("帮我检查显存配置");
 
     // Pi starts agent turn and streams thinking + code + prose.
-    host.handlers.get("before_agent_start")?.({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+    host.handlers.get("before_agent_start")?.({
+      type: "before_agent_start", prompt: "帮我检查显存配置", systemPrompt: "",
+    }, host.ctx);
     host.handlers.get("message_update")?.(
       { type: "message_update", message: {}, assistantMessageEvent: { type: "thinking_delta", delta: "internal chain of thought" } },
       host.ctx,
     );
+    host.handlers.get("message_update")?.({
+      type: "message_update", message: {}, assistantMessageEvent: { type: "text_delta", delta: "<think>hidden</think>" },
+    }, host.ctx);
+    const latencyMarks = () => transport.sent.filter((event) => event.type === "latency.mark").map((event) => event.payload);
+    expect(latencyMarks()).toEqual([
+      { trace_id: "trace-2", stage: "asr_received" },
+      { trace_id: "trace-2", stage: "submitted" },
+    ]);
     host.handlers.get("message_update")?.(
       {
         type: "message_update",
@@ -210,10 +221,43 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
 
     const ttsEvents = transport.sent.filter((e) => e.type === "tts.synthesize");
     expect(ttsEvents.length).toBeGreaterThanOrEqual(1);
+    expect(latencyMarks().at(-1)).toEqual({ trace_id: "trace-2", stage: "llm_text" });
+    expect(ttsEvents[0]?.payload).toMatchObject({ trace_id: "trace-2", intro_only: false });
     const spokenAll = ttsEvents.map((e) => (e.payload as EventPayloadMap["tts.synthesize"]).text).join(" ");
+    expect(transport.sent.find((event) => event.type === "session.init")?.payload).toMatchObject({ latency_trace_version: 1 });
     expect(spokenAll).toContain("我已经检查完显存配置");
     expect(spokenAll).not.toContain("internal chain of thought");
     expect(spokenAll).not.toContain("rm -rf");
+  });
+
+  it("waits for the final transcript in ASR Final mode", async () => {
+    const transport = new FakeVoiceTransport();
+    const host = createMockPiHost();
+    const sessionId = "final-barge-in";
+    createPiVoiceExtension({ transport, sessionId, autoSpawnBackend: false, bargeIn: "final" })(host.api);
+    await host.commands.get("voice")!.handler("on", host.ctx);
+    transport.emitIncoming("asr.final", sessionId, {
+      text: "告诉我结论", audio_start_pts_ms: 0, audio_end_pts_ms: 1000, compute_ms: 5,
+    });
+    host.handlers.get("before_agent_start")?.({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+    host.handlers.get("message_update")?.({
+      type: "message_update", message: {}, assistantMessageEvent: { type: "text_delta", delta: "这是当前的分析结论。" },
+    }, host.ctx);
+    transport.emitIncoming("playback.cursor", sessionId, {
+      mode: "playing", played_char_index: 5, played_duration_ms: 500, generation_id: "g1", turn_id: "t1",
+    });
+    const beforeBargeIn = transport.sent.length;
+    transport.emitIncoming("vad.start", sessionId, {
+      vad_prob: 0.9, speech_start_pts_ms: 2000, preroll_included_ms: 300,
+    });
+    transport.emitIncoming("asr.partial", sessionId, {
+      text: "停一下", audio_pts_ms: 2300, stability: 0.9, compute_ms: 5,
+    });
+    expect(transport.sent.slice(beforeBargeIn).some((event) => event.type === "generation.cancel" || event.type === "audio.control")).toBe(false);
+    transport.emitIncoming("asr.final", sessionId, {
+      text: "停一下", audio_start_pts_ms: 2000, audio_end_pts_ms: 2400, compute_ms: 10,
+    });
+    expect(transport.sent.some((event) => event.type === "generation.cancel")).toBe(true);
   });
 
   it("distinguishes backchannel resume from full barge-in abort + audible-prefix context injection", async () => {
@@ -228,9 +272,12 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       audio_start_pts_ms: 0,
       audio_end_pts_ms: 1000,
       compute_ms: 20,
+      trace_id: "previous",
     });
     host.setIdle(false);
-    host.handlers.get("before_agent_start")?.({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
+    host.handlers.get("before_agent_start")?.({
+      type: "before_agent_start", prompt: "详细解释一下显存分配方案", systemPrompt: "",
+    }, host.ctx);
     host.handlers.get("message_update")?.(
       {
         type: "message_update",
@@ -309,19 +356,39 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       audio_start_pts_ms: 3000,
       audio_end_pts_ms: 4100,
       compute_ms: 18,
+      trace_id: "next",
     });
 
     expect(host.abortMock).toHaveBeenCalledTimes(1);
     expect(transport.sent.some((e) => e.type === "generation.cancel")).toBe(true);
     expect(host.sentUserMessages.at(-1)?.content).toBe("停一下，直接告诉我结论就行");
 
+    host.handlers.get("turn_end")?.({ type: "turn_end", turnIndex: 0, message: {}, outcome: "aborted" }, host.ctx);
+    host.handlers.get("agent_settled")?.({ type: "agent_settled", aborted: true }, host.ctx);
     const injected = host.handlers.get("before_agent_start")?.(
-      { type: "before_agent_start", systemPrompt: "" },
+      { type: "before_agent_start", prompt: "停一下，直接告诉我结论就行", systemPrompt: "" },
       host.ctx,
     );
     expect(injected?.message?.customType).toBe("voice-interruption-context");
     expect(injected?.message?.content).toContain("当前四模型同卡常驻显存仅占用");
     expect(injected?.message?.content).toContain("用户未听到的剩余内容");
+
+    host.handlers.get("message_update")?.({
+      type: "message_update", message: {},
+      assistantMessageEvent: { type: "text_delta", delta: "结论是显存足够，可以开始训练。" },
+    }, host.ctx);
+    host.handlers.get("agent_settled")?.({ type: "agent_settled", aborted: false }, host.ctx);
+    expect(transport.sent.filter((event) => event.type === "latency.mark").map((event) => event.payload)).toEqual([
+      { trace_id: "previous", stage: "asr_received" },
+      { trace_id: "previous", stage: "submitted" },
+      { trace_id: "previous", stage: "llm_text" },
+      { trace_id: "next", stage: "asr_received" },
+      { trace_id: "previous", stage: "cancelled" },
+      { trace_id: "next", stage: "submitted" },
+      { trace_id: "next", stage: "llm_text" },
+      { trace_id: "next", stage: "finished" },
+    ]);
+    expect(transport.sent.findLast((e) => e.type === "tts.synthesize")?.payload).toMatchObject({ trace_id: "next" });
   });
 
   it("keeps speaker-mode echo protection and accepts genuine overlapping speech in headphones", async () => {
