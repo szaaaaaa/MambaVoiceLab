@@ -1,6 +1,6 @@
 # VoiceAgent Benchmark v2.1 · 组件调优与系统组合评测
 
-> 最终设计版 · 2026-12-03。已按 [development@e49ee87](https://github.com/szaaaaaa/VoiceAgent/commit/e49ee873e4d9ee48e7b9cd75e781495a8deaf43e) 核对源码、现有数据和历史产物。首个交付是一次 ASR A/B，覆盖组件指标和真实 Pi 控制器的系统回归。第 13 节列出实施验收项。
+> 最终设计版 · 2026-12-03。已按 [development@e49ee87](https://github.com/szaaaaaa/MambaVoiceLab/commit/e49ee873e4d9ee48e7b9cd75e781495a8deaf43e) 核对源码、现有数据和历史产物。首个交付是一次 ASR A/B，覆盖组件指标和真实 Pi 控制器的系统回归。第 13 节列出实施验收项。
 
 项目数据按 [数据目录规范](../../data/README.md) 分类存放。原始公开分片和归档进 `data/raw/`，自采录音和标注进 `data/recordings/`，固定评测语料和回环音频进 `data/eval_sets/`。独立报告用 `outputs/`，同一命令同时生成音频和报告时用 `data/eval_sets/<模块>/runs/`。实测记录中的路径指向已归档的文件。
 
@@ -37,7 +37,7 @@ flowchart TD
 
 ## 2. development 分支现有基础与必要修正
 
-源码以远端 [development@e49ee87](https://github.com/szaaaaaa/VoiceAgent/tree/e49ee873e4d9ee48e7b9cd75e781495a8deaf43e) 为准。502 条回归音频及历史报告已在本机核对，模型权重和语料缓存按机器准备。
+源码以远端 [development@e49ee87](https://github.com/szaaaaaa/MambaVoiceLab/tree/e49ee873e4d9ee48e7b9cd75e781495a8deaf43e) 为准。502 条回归音频及历史报告已在本机核对，模型权重和语料缓存按机器准备。
 
 | 现有入口 | 可复用能力 | v2 改造要求 |
 |---|---|---|
@@ -58,7 +58,7 @@ flowchart TD
 
 ### 2.1 已有 B12/B13 实验是首版回归的种子
 
-[2026-12-01 B12/B13 实验报告](https://github.com/szaaaaaa/VoiceAgent/blob/0e017d55cb402fdb5a2bb514de612b35f8fc03c0/docs/experiments/2026-12-01-b12-b13-realtime-input.md) 记载：空闲 20 秒后首次解码输入由 20,180 ms 降至 620 ms，解码次数 38→10，平均 decode RTF 3.68721→0.93135；技术词召回 1/3 不变，弱音指令准确率 1/2 不变；控制器取消召回 1/2→2/2。以上是仓库历史报告值，不是本次重新实测。
+[2026-12-01 B12/B13 实验报告](https://github.com/szaaaaaa/MambaVoiceLab/blob/0e017d55cb402fdb5a2bb514de612b35f8fc03c0/docs/experiments/2026-12-01-b12-b13-realtime-input.md) 记载：空闲 20 秒后首次解码输入由 20,180 ms 降至 620 ms，解码次数 38→10，平均 decode RTF 3.68721→0.93135；技术词召回 1/3 不变，弱音指令准确率 1/2 不变；控制器取消召回 1/2→2/2。以上是仓库历史报告值，不是本次重新实测。
 
 - 现有 replay 使用 headless、TestClient、固定合成样本，发送帧没有按真实时间节流，`pts_ms` 是音频时间而非墙钟测量。快速模式适合因果与输入污染回归；不能将其解码/事件时间直接宣称为用户可听延迟。
 - `technical_recall()` 仅覆盖 encoder、transformer，按关键词存在性计分，不能替代混合序列对齐。现有 7 个例子适合作为 smoke/bad case，不足以估计泛化能力。
@@ -79,8 +79,8 @@ npm test -- tests/ts/pi-voice.test.ts
 
 ### 2.2 运行时配置与特征契约
 
-- Benchmark 在独立进程显式设置 `VOICE_AGENT_ASR_ENGINE`、`VOICE_AGENT_DEFAULT_TTS_ENGINE` 与 `VOICE_AGENT_PRELOAD_HEAVY_MODELS=0`，并核对实际重模型模式。默认重模型启动可依据缓存和环境变量选择 SenseVoice 与 Melo。后台任务可预热 Qwen3-TTS；ASR 预加载先驻留 CPU，激活后才迁移到目标设备。评测仅预热配置所需组件，并记录进程实际驻留的模型。若自动启动仍装载额外模型，该轮须标为共享运行时测量，单模型资源对比须在隔离进程重跑。实际 backend、模型修订、设备、精度或回退状态与声明不符时，该轮失败。[运行时](https://github.com/szaaaaaa/VoiceAgent/blob/e49ee87/inference/runtime_manager.py#L123) · [ASR CPU 预加载](https://github.com/szaaaaaa/VoiceAgent/blob/e49ee87/inference/asr/nemotron_streaming.py#L372)
-- 无 encoder 特征时，ASR 以 `acoustic_logmel` 标签提供当前帧的 128 维 FFT 对数谱给当前 checkpoint。80 维声学 checkpoint 是另一个模型。现有消融脚本用截取后的特征加噪生成训练输入。组合前要验证特征来源、提取方法、维度、时间步和 checkpoint 的契约。更换特征或 Adapter 时记为联合配置。[特征提取](https://github.com/szaaaaaa/VoiceAgent/blob/e49ee87/inference/asr/nemotron_streaming.py#L921) · [声学消融](https://github.com/szaaaaaa/VoiceAgent/blob/e49ee87/training/turn_adapter/run_experiments.py#L41)
+- Benchmark 在独立进程显式设置 `VOICE_AGENT_ASR_ENGINE`、`VOICE_AGENT_DEFAULT_TTS_ENGINE` 与 `VOICE_AGENT_PRELOAD_HEAVY_MODELS=0`，并核对实际重模型模式。默认重模型启动可依据缓存和环境变量选择 SenseVoice 与 Melo。后台任务可预热 Qwen3-TTS；ASR 预加载先驻留 CPU，激活后才迁移到目标设备。评测仅预热配置所需组件，并记录进程实际驻留的模型。若自动启动仍装载额外模型，该轮须标为共享运行时测量，单模型资源对比须在隔离进程重跑。实际 backend、模型修订、设备、精度或回退状态与声明不符时，该轮失败。[运行时](https://github.com/szaaaaaa/MambaVoiceLab/blob/e49ee87/inference/runtime_manager.py#L123) · [ASR CPU 预加载](https://github.com/szaaaaaa/MambaVoiceLab/blob/e49ee87/inference/asr/nemotron_streaming.py#L372)
+- 无 encoder 特征时，ASR 以 `acoustic_logmel` 标签提供当前帧的 128 维 FFT 对数谱给当前 checkpoint。80 维声学 checkpoint 是另一个模型。现有消融脚本用截取后的特征加噪生成训练输入。组合前要验证特征来源、提取方法、维度、时间步和 checkpoint 的契约。更换特征或 Adapter 时记为联合配置。[特征提取](https://github.com/szaaaaaa/MambaVoiceLab/blob/e49ee87/inference/asr/nemotron_streaming.py#L921) · [声学消融](https://github.com/szaaaaaa/MambaVoiceLab/blob/e49ee87/training/turn_adapter/run_experiments.py#L41)
 
 ## 3. 成熟 Benchmark 复用方案（A 为主，B 为辅）
 
@@ -470,7 +470,7 @@ $$
 | LibriSpeech test-clean | 30 | 纯英语 WER |
 | 技术词 Qwen3-TTS | 72 | 24 个文本 × 3 个音色。指定术语定位，按原句分组 |
 
-已有 430 条跑过 Whisper base、Whisper Turbo、SenseVoice 和 Qwen3-ASR。另 72 条有 Whisper base 和 Qwen3-ASR 报告。502 条全部纳入工程回归，验收另备。保留每个来源、语言和样本类型的分数。同一文本的三种音色算作一组。合成源与被测 ASR 的关系作为待检验因素。若要判断合成语音上的收益能否迁移，在真人技术请求上复测；若要估计合成源影响，补同文本的真人与合成配对。[公开集报告](https://github.com/szaaaaaa/VoiceAgent/blob/e49ee87/docs/experiments/2026-12-02-public-asr-benchmark.md) · [技术集报告](https://github.com/szaaaaaa/VoiceAgent/blob/e49ee87/docs/experiments/2026-12-03-technical-voice-benchmark.md)
+已有 430 条跑过 Whisper base、Whisper Turbo、SenseVoice 和 Qwen3-ASR。另 72 条有 Whisper base 和 Qwen3-ASR 报告。502 条全部纳入工程回归，验收另备。保留每个来源、语言和样本类型的分数。同一文本的三种音色算作一组。合成源与被测 ASR 的关系作为待检验因素。若要判断合成语音上的收益能否迁移，在真人技术请求上复测；若要估计合成源影响，补同文本的真人与合成配对。[公开集报告](https://github.com/szaaaaaa/MambaVoiceLab/blob/e49ee87/docs/experiments/2026-12-02-public-asr-benchmark.md) · [技术集报告](https://github.com/szaaaaaa/MambaVoiceLab/blob/e49ee87/docs/experiments/2026-12-03-technical-voice-benchmark.md)
 
 ### 7.2 专项评测样本预算（逐步建设）
 

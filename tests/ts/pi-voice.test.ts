@@ -56,8 +56,9 @@ class FakeVoiceTransport implements VoiceTransport {
     type: T,
     sessionId: string,
     payload: EventPayloadMap[T],
+    generationId?: string | null,
   ): void {
-    const ev = createEvent(type, { sessionId }, payload);
+    const ev = createEvent(type, { sessionId, generationId }, payload);
     for (const cb of this.listeners) cb(ev);
   }
 }
@@ -467,8 +468,15 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       { label: "interruption", profile: "headphones", partial: "等等", final: "等等，把端口改成 8080", at: 320, cancelAt: 320, submit: true },
       { label: "interruption", profile: "headphones", partial: "错字", final: "继续讲缓存的实现", at: 520, cancelAt: 520, submit: true },
       { label: "interruption", profile: "speakers", partial: "停下", final: "停下", at: 0, cancelAt: 1500, submit: false },
+      { label: "interruption", profile: "headphones", partial: "先停一下", final: "先停一下。", at: 350, cancelAt: 350, submit: false },
+      { label: "interruption", profile: "speakers", partial: "不要说了", final: "不要说了啊。", at: 400, cancelAt: 400, submit: false },
+      { label: "interruption", profile: "headphones", partial: "这里先别讲了", final: "这里先别讲了。", at: 460, cancelAt: 460, submit: false, gap: true },
+      { label: "interruption", profile: "headphones", partial: "先停一下", final: "先停一下，我想问缓存怎么失效。", at: 380, cancelAt: 380, submit: true },
+      { label: "interruption", profile: "headphones", partial: "先停", final: "先停，我查一下日志。", at: 380, cancelAt: 380, submit: false },
+      { label: "interruption", profile: "headphones", partial: "", final: "停一下", at: 0, cancelAt: 1500, submit: false, gap: true },
       { label: "backchannel", profile: "headphones", partial: "嗯", final: "嗯", at: 520, cancelAt: null, submit: false },
       { label: "backchannel", profile: "speakers", partial: "好的", final: "好的", at: 520, cancelAt: null, submit: false },
+      { label: "backchannel", profile: "speakers", partial: "嗯，明白", final: "嗯，明白，你接着讲。", at: 850, cancelAt: null, submit: false },
       { label: "noise", profile: "speakers", partial: "暂停服务", final: "在升级前请暂停服务以防止数据丢失，然后检查日志是否有报错。", at: 520, cancelAt: null, submit: false },
     ] as const;
     const outcomes = [];
@@ -486,7 +494,7 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       ctrl.onTurnEnd({ type: "turn_end", turnIndex: 0, message: {}, outcome: "completed" }, host.ctx);
       host.setIdle(false);
       transport.emitIncoming("playback.cursor", sessionId, {
-        mode: "playing", played_char_index: 16, played_duration_ms: 900,
+        mode: "gap" in item ? "idle" : "playing", played_char_index: 16, played_duration_ms: 900,
         generation_id: "assistant", turn_id: "turn_0001",
       });
       transport.emitIncoming("vad.start", sessionId, { vad_prob: 0.95, speech_start_pts_ms: 1000, preroll_included_ms: 300 });
@@ -511,16 +519,17 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     }
     if (process.env.VOICE_AGENT_REPLAY_REPORT === "1") console.log(`BARGE_REPLAY ${JSON.stringify(outcomes)}`);
     expect(outcomes.map((o) => o.stopMs)).toEqual(cases.map((item) => item.cancelAt));
-    expect(outcomes.map((o) => o.count)).toEqual([1, 1, 1, 1, 0, 0, 0]);
-    expect(outcomes.map((o) => o.aborts)).toEqual([1, 1, 1, 1, 0, 0, 0]);
+    expect(outcomes.map((o) => o.count)).toEqual(cases.map((item) => Number(item.cancelAt !== null)));
+    expect(outcomes.map((o) => o.aborts)).toEqual(cases.map((item) => Number(item.cancelAt !== null)));
     expect(outcomes.map((o) => o.submitted)).toEqual(cases.map((item) => item.submit ? [item.final] : []));
-    expect(outcomes.slice(4).map((o) => o.resumed)).toEqual([true, true, true]);
+    expect(outcomes.filter((o) => o.label !== "interruption").every((o) => o.resumed)).toBe(true);
   });
 
-  it("does not restart playback from later text in a stopped reply", async () => {
+  it.each(["button", "voice"])("does not restart playback after stopping a reply via %s", async (method) => {
     const host = createMockPiHost();
     const transport = new FakeVoiceTransport();
-    const ctrl = createPiVoiceExtension({ transport })(host.api);
+    const sessionId = "stop_then_follow_up";
+    const ctrl = createPiVoiceExtension({ transport, sessionId })(host.api);
     await ctrl.enable(host.ctx);
     const start = () => ctrl.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
     const speak = () => {
@@ -534,15 +543,39 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
 
     start();
     speak();
-    ctrl.stopSpeaking();
-    const count = transport.sent.filter((e) => e.type === "tts.synthesize").length;
-    expect(count).toBeGreaterThan(0);
-    expect(transport.sent.some((e) => e.type === "generation.cancel")).toBe(true);
+    const finishSpeech = (text: string, startMs: number) => {
+      transport.emitIncoming("asr.final", sessionId, {
+        text, audio_start_pts_ms: startMs, audio_end_pts_ms: startMs + 300, compute_ms: 5,
+      });
+    };
+    if (method === "button") {
+      ctrl.stopSpeaking();
+    } else {
+      transport.emitIncoming("vad.start", sessionId, { vad_prob: 0.9, speech_start_pts_ms: 1000, preroll_included_ms: 300 });
+      transport.emitIncoming("asr.partial", sessionId, { text: "先停一下", stability: 0.7, audio_pts_ms: 1300, compute_ms: 5 });
+      finishSpeech("先停一下。", 1000);
+      finishSpeech("停下。", 1600);
+      expect(host.sentUserMessages).toEqual([]);
+    }
+    const requests = () => transport.sent.filter((e) => e.type === "tts.synthesize");
+    const previousGeneration = requests()[0]?.generation_id;
+    const count = requests().length;
+    expect(previousGeneration).toBeTruthy();
+    expect(transport.sent.filter((e) => e.type === "generation.cancel").map((e) => e.generation_id))
+      .toEqual([previousGeneration]);
+    transport.emitIncoming("playback.cursor", sessionId, {
+      mode: "playing", played_char_index: 16, played_duration_ms: 900,
+      generation_id: previousGeneration ?? null, turn_id: "turn_0001",
+    }, previousGeneration);
+    expect(ctrl.getStateSummary().assistantSpeaking).toBe(false);
     speak();
-    expect(transport.sent.filter((e) => e.type === "tts.synthesize")).toHaveLength(count);
+    expect(requests()).toHaveLength(count);
+    finishSpeech("缓存怎么失效？", 2250);
+    expect(host.sentUserMessages.map((message) => message.content)).toEqual(["缓存怎么失效？"]);
     start();
     speak();
-    expect(transport.sent.filter((e) => e.type === "tts.synthesize").length).toBeGreaterThan(count);
+    expect(requests().length).toBeGreaterThan(count);
+    expect(requests().at(-1)?.generation_id).not.toBe(previousGeneration);
   });
 
   it("blocks destructive shell commands fail-closed when voice tool confirmation is enabled", async () => {

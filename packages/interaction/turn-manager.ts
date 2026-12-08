@@ -95,13 +95,14 @@ const RESUME_INTERJECTION_PHRASES = new Set([
   "算了你继续",
 ]);
 
-// Keep pure stop and hesitation vocabulary in sync with inference/server.py.
-const PURE_STOP = new Set([
-  "停", "停停", "停下", "停一下", "停止", "暂停", "别说了", "先别说", "闭嘴", "算了", "取消",
-  "stop", "cancel", "shut up", "never mind",
-]);
+const EN_STOP = new Set(["stop", "cancel", "shut up", "never mind"]);
+const ZH_STOP = "(?:(?:请?你|请|这里|这儿)?先?(?:停(?:停|下(?:来)?|一下|一会儿?)?|停止|暂停|(?:不要|别)再?[说讲念]了?|闭嘴|算了|取消|等等|等一下|稍等)|够了|到此为止)";
+const ZH_STOP_ONLY = new RegExp(`^(?:${ZH_STOP}[啊呀吧啦呢哦嗯呃]*){1,2}(?:我先?(?:看|查|记|想|确认)一下(?:日志|笔记)?)?$`, "u");
+const ZH_STOP_PREFIX = new RegExp(`^${ZH_STOP}[啊呀吧啦呢哦嗯呃]*(?=$|[\\s\\p{P}])`, "u");
 const EN_INTERRUPT_PREFIX = /^(?:wait|stop|hold on|hang on|actually|never mind|cancel|change that|no no|shut up)\b/;
-const ZH_INTERRUPT_PREFIX = /^(?:(?:停|停下|停一下|停止|暂停)(?=$|[\s\p{P}])|别说了|先别说|闭嘴|等等|等一下|改一下|换个|取消)/u;
+const ZH_INTERRUPT_PREFIX = /^(?:别说了|先别说|闭嘴|等等|等一下|改一下|换个|取消)/u;
+const ZH_YIELD = /^(?:[嗯啊哦哼对]|好的?|明白了?|就是这样)*(?:你?(?:继续[说讲]?|接着[说讲])|你[说讲])?(?:我(?:在听|听着))?$/u;
+// Keep the hesitation vocabulary in sync with inference/server.py.
 const ZH_HOLD_SUFFIXES = ["那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃"];
 
 const HOLD_TRAILING_WORDS = new Set([
@@ -142,14 +143,16 @@ function looksIncompleteHold(transcript: string): boolean {
 
 export function isPureStopCommand(transcript: string): boolean {
   const words = transcript.toLowerCase().replace(/\p{P}+/gu, " ").trim().replace(/\s+/g, " ");
-  const zh = words.replace(/ /g, "").replace(/^[嗯呃哦]+|[啊呀吧啦呢哦嗯呃]+$/g, "");
-  return PURE_STOP.has(words) || PURE_STOP.has(zh);
+  const zh = words.replace(/ /g, "").replace(/^[嗯呃哦]+/u, "");
+  return EN_STOP.has(words) || ZH_STOP_ONLY.test(zh);
 }
 
 export function hasInterruptCue(transcript: string): boolean {
   const norm = normalizeText(transcript);
+  const zh = norm.replace(/^[嗯呃哦]+[\s\p{P}]*/u, "");
   return !RESUME_INTERJECTION_PHRASES.has(norm)
-    && (isPureStopCommand(norm) || EN_INTERRUPT_PREFIX.test(norm) || ZH_INTERRUPT_PREFIX.test(norm));
+    && (isPureStopCommand(norm) || EN_INTERRUPT_PREFIX.test(norm)
+      || ZH_STOP_PREFIX.test(zh) || ZH_INTERRUPT_PREFIX.test(zh));
 }
 
 function countEffectiveUnits(text: string): number {
@@ -194,6 +197,8 @@ export class HybridTurnManager {
 
   private evaluateDuringPlayback(obs: TurnObservation): TurnDecision {
     const norm = normalizeText(obs.transcript);
+    const compact = norm.replace(/[\s\p{P}]+/gu, "");
+    const yieldsFloor = RESUME_INTERJECTION_PHRASES.has(norm) || Boolean(compact && ZH_YIELD.test(compact));
     // Never apply the uncalibrated adapter to streaming microphone decisions.
     const adapter = obs.streamingPartial ? null : obs.adapter;
 
@@ -239,7 +244,7 @@ export class HybridTurnManager {
 
     // Brief interjection followed by user stopping: resume or regenerate based on semantics (Scenario 6).
     if (!obs.vadInSpeech && obs.silenceDurationMs >= 220 && norm.length > 0) {
-      if (RESUME_INTERJECTION_PHRASES.has(norm)) {
+      if (yieldsFloor) {
         return {
           event: "SHORT_INTERJECTION",
           action: "resume_playback",
@@ -279,7 +284,7 @@ export class HybridTurnManager {
     // Partials only get here after lexical cues and backchannels have been checked.
     const units = countEffectiveUnits(norm);
     const sustained = obs.streamingPartial
-      ? obs.vadInSpeech && obs.speechDurationMs >= 500 && !RESUME_INTERJECTION_PHRASES.has(norm)
+      ? obs.vadInSpeech && obs.speechDurationMs >= 500 && !yieldsFloor
       : units >= 4 || obs.speechDurationMs > this.backchannelMaxDurationMs;
     if (units > 0 && sustained) {
       return {

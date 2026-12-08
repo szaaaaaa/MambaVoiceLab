@@ -50,6 +50,7 @@
 - **B29**（2026-12-07）｜语音延迟表有时会漏显示从转写完成到提交请求的耗时。
 - **B30**（2026-12-07）｜上一轮还在生成时提交新发言，延迟表可能把上一轮的文字、播报或报错记到新一轮。
 - **B31**（2026-12-08）｜打开 Haru 本地对话后，画面明显卡顿，语音很快退出。
+- **B33**（2026-12-08）｜在两段播报之间说「停一下」时，助手可能接着念上一轮回答。
 
 ---
 
@@ -64,7 +65,7 @@
 | **B05** | 2026-12-01 | `inference/asr/nemotron_streaming.py`、`inference/model_hub.py` | 未默认解析 `models/hf_cache` 本地快照且未在 `huggingface_hub` 导入前设置 `HF_HUB_OFFLINE=1` / `local_files_only=True`，无代理或网络受限时静默回退为 `offline-spectral` 假占位文本。 | 抽离 `inference/model_hub.py` 统一解析本地快照并提前设离线环境变量，默认直接从本地磁盘加载 Whisper。 |
 | **B06** | 2026-12-01 | `inference/tts/qwen3_tts.py`、`inference/tts/sherpa_onnx_tts.py`、`inference/runtime_manager.py` | `SherpaOnnxTTS` 未接入 `InferenceRuntimeManager`（旧 `fast` 引擎为 190Hz 正弦波）；`Qwen3-TTS` 开放式生成缺少 `max_new_tokens` 上限，在无 FlashAttention 下长句易阻塞 `tts_worker`。 | 接入 `SherpaOnnxTTS (melo)` 与 `Qwen3-TTS (qwen3)` 双引擎热切换，并为 `Qwen3-TTS` 增加按字数上限计算的 `max_new_tokens` 保护。 |
 | **B07** | 2026-12-01 | `packages/pi-voice/src/voice-session.ts`、`inference/audio_io.py` | 播报期回声文本过滤只放在 `asr.final`，而 `vad.end` / `asr.partial` 会先一步触发 `evaluatePlaybackOrTurn()` 误判为短插话并打断播报。 | 收紧播报期能量门限 AEC，并统一在打断判定前记录播报参考文本（`echoReference`），确保回声不会提前打断或误提交为新消息。 |
-| **B08** | 2026-12-01 | `inference/server.py` (`ingest_mic_pcm`) | 早期硬编码 `pts_ms - last_speech_pts_ms >= 650` 固定静音判停，`CausalTurnGRU` 算出的 `p_completion` 未参与服务端结束判定。 | 在 `adapter`/`hybrid` 策略下将 `p_completion` 阈值与保守静音超时接入服务端 `end_of_turn` 判定。 |
+| **B08** | 2026-12-01 | `inference/server.py` (`ingest_mic_pcm`)、`configs/default.yaml` | 早期固定等待 650 ms，服务端没有使用轮次模型输出的完成度。采用适应性判停后，420 ms 的普通门限仍会截断 470 ms 和 520 ms 的句中停顿。 | 2026-12-08：默认普通句尾等待 600 ms。流式打断已停播后，完整转写至少等待 760 ms，给改口和补充留出时间。 |
 | **B09** | 2026-12-01 | `packages/pi-voice/src/voice-session.ts` (`stopSpeaking` / `onMessageUpdate`) | `stopSpeaking()` 清空 `activeGenerationId` 后，同一条回复后续到达的 `text_delta` 会重新触发 `prepareAssistantGeneration()` 继续播报。 | 增加单轮回复静音标志 `speechMutedForReply`，点击「停播」后置为 `true` 跳过本轮后续 delta，直到下一轮 `before_agent_start` 复位。 |
 | **B10** | 2026-12-01 | `inference/dictation.py`、`d:\pi\apps\pi-desktop\desktop-voice.ts`、`src/main.tsx` | 原先按键说话与免提对话共用同一 `PiVoiceSessionController`，录音结束直接提交消息并触发播报。 | 拆分为独立听写接口（`/v1/dictation/*`，点按开始/结束将文字写入输入框 `draft`）与实时语音对话模式（`/ws/v1/voice` 全双工通话）。 |
 | **B11** | 2026-12-01 | `inference/asr/nemotron_streaming.py` (`_run_hf_whisper_step`)、`packages/interaction/turn-manager.ts` | 本地回退加载的 `openai/whisper-base` 仅传入 `language="zh"`，Whisper 的 `<\|zh\|>` 词表混训了大量港台繁体字幕，未注入简体引导 prompt 也无繁简归一化后处理。 | 切换原生简体中英双语模型（如 Sherpa-ONNX `SenseVoice-Small` / `Paraformer-zh`），或为 Whisper 注入简体引导 prompt 并增加 `opencc` / `zhconv` 繁转简转换。 |
@@ -73,10 +74,10 @@
 | **B14** | 2026-12-01 | `packages/pi-voice/src/voice-session.ts`、`packages/interaction/turn-manager.ts`、`inference/server.py` | 播报期只在最终转写后确认打断；单字子串「停」可绕过回声过滤，纯停令也会被提交给 LLM。 | 2026-12-01：流式词表与至少 500 ms 的非附和人声触发停播，纯停令在本地处理；真新意图继续提交，保留与前一轮的衔接，外放保持回声过滤。见[回放对比](../experiments/2026-12-01-b14-b15-voice-latency.md)。 |
 | **B15** | 2026-12-01 | `inference/server.py`、`inference/asr/nemotron_streaming.py`、`packages/pi-voice/src/voice-session.ts`、`packages/speech/tts-client.ts` | 静音帧复用旧 encoder 输出，重复广播 partial 并在尾音后重做转写；普通发言走保守判停，控制器强制启用较慢的 Qwen3，首句还要额外等 6 个字。 | 2026-12-01：按帧消费新特征、仅发送新 partial，新增有效人声不足 80 ms 时复用转写；本地完整句 420 ms 判停、犹豫保持 1,100 ms，首句从 6 字起可切分且保留后端默认引擎。见[延迟与 Melo 回环质量取舍](../experiments/2026-12-01-b14-b15-voice-latency.md)。 |
 | **B16** | 2026-12-01 | `d:\pi\apps\pi-desktop\agent.ts`、`desktop-voice.ts` | 只有听写和语音对话按钮触发模型加载；25 秒等待上限短于本机冷启动实测耗时。 | Pi Desktop 打开初始对话时在后台预热，并将等待上限延长到 60 秒；语音按钮复用进行中的检查，预热不打开麦克风。 |
-| **B17** | 2026-12-03 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts` | 附和判断依赖短语和 600 ms 时长上限，常见的重复附和未被覆盖。流式判断先发出取消后，最终转写会走新发言路径。HumDial 普通话回归录音已复现。 | 待修。区分附和和真正插话，在同一批停播与附和用例上检查误取消率和打断召回率。 |
+| **B17** | 2026-12-03 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts` | 附和判断依赖短语和 600 ms 时长上限，常见的重复附和未被覆盖。流式判断先发出取消后，最终转写会走新发言路径。HumDial 普通话回归录音已复现。 | 2026-12-08：识别重复附和和明确让助手继续的整句表达，保留带有新请求的发言。 |
 | **B18** | 2026-12-03 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts` | 播报期按识别文本、音频时长及附和词表决定是否打断，缺少说话对象信息。Full-Duplex-Bench 双轮回放的 5 个对旁人说话用例均触发取消及提交。 | 待修。需要判断语音是否面向助手，并与真正的追问配对检查召回率。 |
 | **B19** | 2026-12-03 | `packages/interaction/speculative.ts` | 确认逻辑计算无序词集合重叠，词序改变或插入否定词后仍能超过接受阈值。控制器评测的 5 个应废弃样本中误采纳 4 个。 | 待修。发布启用前需验证否定、数字和语义角色变化；当前 Pi 主路径未运行推测生成。 |
-| **B20** | 2026-12-03 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts` | `isPureStopCommand` 归一化后按整句匹配有限词表，识别正确的「先停一下」等自然变体仍进入新发言分支。12 会话回放中，Whisper Turbo 和 Qwen3-ASR 均有 5／6 个纯停令在停播后继续提交。 | 待修。识别常见纯停令变体，并用包含新问题的打断用例约束误判。 |
+| **B20** | 2026-12-03 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts`、`inference/server.py` | 有限词表遗漏了「先停一下」等自然说法，12 会话回放中两套 ASR 均有 5／6 个纯停令在停播后继续提交。停播后 220 ms 的静音阈值还可能将「先停，我查一下日志」拆成两轮。 | 2026-12-08：识别常见停播说法并立即取消旧播报，保留用户续说的时间，再按整句判断是否提交。 |
 | **B21** | 2026-12-04 | `inference/audio_io.py` (`_apply_aec_attenuation`) | 回声门控仅按扬声器与麦克风电平判定，把低于门限的混合帧整体乘以 0.08，用户声也随之衰减。15 组固定数字回声的等强度双讲中，近端信号与误差比均下降。 | 待修。比较具备独立播放参考和双讲保护的回声消除方案，在固定数字回放及物理回环上同时验证纯回声和近端人声。 |
 | **B22** | 2026-12-04 | `packages/interaction/turn-manager.ts` (`evaluateUserTurn`)、`packages/pi-voice/src/voice-session.ts` | 空闲期提交按人声边界、转写与完成度判定，观察值中没有说话人或讲话对象信息。六条 AISHELL-1 仅背景语音均触发提交。 | 待修。用有明确目标人与旁人的配对语音，验证说话人或讲话对象线索对误提交和正常接话的影响。 |
 | **B23** | 2026-12-04 | `evaluation/end_to_end/import_recordings.py` | 导入在验证完所有行之前直接把转换好的 WAV 写入最终目录，后续报错会留下半成品。 | 已修。按输出目录加锁，在同一父目录的临时目录完成全部转换后一次发布，失败后可用原路径重试。 |
@@ -89,3 +90,4 @@
 | **B30** | 2026-12-07 | `packages/pi-voice/src/voice-session.ts` (`submitFinalUserTranscript`、`onMessageUpdate`、`onTurnEnd`) | Pi 正在生成且未触发提前停播时，插件在新发言进入 `steer` 队列时就替换了 `latencyTraceId`。同一会话的两份日志中，第 32、33、39、43、48、51 轮都在 Pi 开始各自回复前记录了可播文本，第 2 轮的服务请求错误被记到第 3 轮。 | 待修。让前一条回复保留自己的追踪 ID，直到 Pi 开始处理已排队的新发言，并核对逐轮文字、音频和错误归属。 |
 | **B31** | 2026-12-08 | `d:\pi\apps\pi-desktop\desktop-voice.ts`、`models/haru/` | Pi Desktop 固定加载 Q8_0。该配置在本机 RTX 5070 Laptop GPU 上的单帧耗时中位数约 204 ms，超过 133 ms 的实时预算，音频积压后 speech.cpp 主动结束会话。 | 安装 Q6_K 并优先加载，保留 Q8_0 兼容。同样的三轮录音回放中，单帧耗时中位数降至约 40 ms，超时帧从 519／519 降至 0／519。紧邻复测的整卡显存峰值分别为 7,443 和 7,491 MiB，Q6_K 仍需充足显存，真实麦克风通话与对话质量待验收。 |
 | **B32** | 2026-12-08 | `d:\pi\apps\pi-desktop\desktop-voice.ts`、speech.cpp 0.12.0 `tools/cli/microphone.cpp` | 同一 Realtek 麦克风经 PortAudio 可取得非零信号，Haru 自带采集在约 4 秒的探测中复现连续 3 秒全零，改为设备原生声道也可复现。另用已知问句离线回放，Q6_K 的生成音频可转写，但内容答非所问。耳机噪声的来源仍待确认。 | 待修。先用同一设备比较 Haru 采集和 VoiceAgent 已有音频链路，再做设备回环和多轮中文对话验收。单独缩短会话上限可省显存，不能作为收音或对话质量修复。 |
+| **B33** | 2026-12-08 | `packages/pi-voice/src/voice-session.ts` | 播放游标在分段合成间隙可回到空闲，控制器因此跳过停播判断。同一回复后续语音仍可能开始播放。 | 按仍待播放的回复识别停令，取消对应生成、清掉待播音频，屏蔽该回复后续到达的文本和旧播放游标。 |

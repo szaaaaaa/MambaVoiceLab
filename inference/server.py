@@ -17,7 +17,6 @@ import os
 import re
 import shutil
 import time
-import unicodedata
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -48,19 +47,9 @@ from inference.protocol import (
 from inference.runtime_manager import VALID_TURN_STRATEGIES, InferenceRuntimeManager, wav_bytes_to_pcm16_16k
 from inference.turn_adapter.smart_turn import SMART_TURN_SAMPLES
 
-# Keep the stop and hesitation vocabulary in sync with packages/interaction/turn-manager.ts.
-_PURE_STOP = frozenset((
-    "停", "停停", "停下", "停一下", "停止", "暂停", "别说了", "先别说", "闭嘴", "算了", "取消",
-    "stop", "cancel", "shut up", "never mind",
-))
+# Keep the hesitation vocabulary in sync with packages/interaction/turn-manager.ts.
 _ZH_HOLD = ("那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃")
 _EN_HOLD = frozenset("um uh er and or but so because like well the a to of that".split())
-
-
-def _is_pure_stop(text: str) -> bool:
-    words = " ".join("".join(" " if unicodedata.category(c).startswith("P") else c for c in text.lower()).split())
-    zh = re.sub(r"^[嗯呃哦]+|[啊呀吧啦呢哦嗯呃]+$", "", words.replace(" ", ""))
-    return words in _PURE_STOP or zh in _PURE_STOP
 
 
 def _looks_incomplete(text: str) -> bool:
@@ -542,14 +531,13 @@ def create_app(
         push_to_talk = False
         last_speech_pts_ms = 0.0
         last_partial = ""
-        speech_overlapped_playback = False
         barge_in_cancelled = False
         completion_probability = 0.0
         smart_turn_audio = bytearray()
         smart_turn_probability: float | None = None
         turn_cfg = runtime.config.get("turn_manager", {})
         end_threshold = float(turn_cfg.get("eot_probability_threshold", 0.72))
-        normal_timeout_ms = float(turn_cfg.get("normal_silence_timeout_ms", 420))
+        normal_timeout_ms = float(turn_cfg.get("normal_silence_timeout_ms", 600))
         conservative_timeout_ms = float(turn_cfg.get("conservative_silence_timeout_ms", 1100))
         send_lock = asyncio.Lock()
         loop = asyncio.get_running_loop()
@@ -601,7 +589,7 @@ def create_app(
         async def ingest_mic_pcm(
             pcm16: np.ndarray, pts_ms: float, rms_db: float | None = None
         ) -> None:
-            nonlocal frame_counter, last_speech_pts_ms, last_partial, speech_overlapped_playback, barge_in_cancelled
+            nonlocal frame_counter, last_speech_pts_ms, last_partial, barge_in_cancelled
             nonlocal completion_probability, smart_turn_probability
             frame_counter += 1
             sess = runtime.get_session(session_id)
@@ -609,8 +597,6 @@ def create_app(
                 cur = daemon.current_cursor()
                 sess.assistant_speaking = cur.mode in ("playing", "ducked")
 
-            if sess.in_speech and sess.assistant_speaking:
-                speech_overlapped_playback = True
             vad_prob = runtime.vad.score_frame(pcm16)
             vad_event_kind = "ongoing"
             silence_ms = pts_ms - last_speech_pts_ms
@@ -625,8 +611,6 @@ def create_app(
                 if runtime.asr.active_backend == "unloaded":
                     # Keep the unit-test adapter harness when no ASR model weights are loaded.
                     timeout_ms = 160 if completion_probability >= end_threshold else conservative_timeout_ms
-                elif speech_overlapped_playback and barge_in_cancelled and _is_pure_stop(last_partial):
-                    timeout_ms = 220
                 elif runtime.turn_strategy == "smart_turn":
                     timeout_ms = conservative_timeout_ms
                     if sess.in_speech and not speech_frame and not push_to_talk and silence_ms >= normal_timeout_ms:
@@ -645,13 +629,13 @@ def create_app(
                 elif runtime.turn_strategy == "adapter" and completion_probability >= end_threshold:
                     timeout_ms = 160
                 else:
-                    timeout_ms = normal_timeout_ms
+                    # Playback is already off, so allow a pause before the user's correction or follow-up.
+                    timeout_ms = max(normal_timeout_ms, 760) if barge_in_cancelled else normal_timeout_ms
             if not sess.in_speech and vad_prob >= runtime.vad_start_threshold:
                 sess.in_speech = True
                 sess.speech_start_pts_ms = pts_ms
                 last_speech_pts_ms = pts_ms
                 last_partial = ""
-                speech_overlapped_playback = sess.assistant_speaking
                 barge_in_cancelled = False
                 completion_probability = 0.0
                 smart_turn_probability = None

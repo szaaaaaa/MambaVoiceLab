@@ -132,7 +132,7 @@ function Recorder() {
     <main className="recorder">
       <header>
         <div className="heading">
-          <span>VoiceAgent</span>
+          <span>MambaVoiceLab</span>
           <h1>语音延迟记录</h1>
         </div>
         <span className={`status ${state}`} role="status"><i />{status}</span>

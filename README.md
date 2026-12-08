@@ -1,6 +1,6 @@
-# VoiceAgent
+# MambaVoiceLab
 
-VoiceAgent 是一套面向 Pi Coding Agent 的**本地全双工语音链路与回归评测工具**。它把麦克风输入变成可提交给 Pi 的发言，再把 Pi 的流式回复变成可打断的播报。Benchmark v2.1 用同一批输入比较模型和交互策略，记录识别准确率、接话延迟、误截断、误打断和资源开销。
+MambaVoiceLab 是一套面向 Pi Coding Agent 的**本地全双工语音链路与回归评测工具**。它把麦克风输入变成可提交给 Pi 的发言，再把 Pi 的流式回复变成可打断的播报。Benchmark v2.1 用同一批输入比较模型和交互策略，记录识别准确率、接话延迟、误截断、误打断和资源开销。
 
 [语音链路](#语音链路) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [开发入口](#开发入口)
 
@@ -40,8 +40,8 @@ Pi 通常使用 `local_device`，由 Python 后端接管收音和播报。客户
 下面以 **Whisper base + CPU MeloTTS** 启动。已有仓库时，从创建虚拟环境开始执行。模型下载完成后，语音服务从本地 `models/` 读取权重。
 
 ```powershell
-git clone --branch development https://github.com/szaaaaaa/VoiceAgent.git
-Set-Location VoiceAgent
+git clone --branch development https://github.com/szaaaaaa/MambaVoiceLab.git
+Set-Location MambaVoiceLab
 py -3.11 -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -e ".[inference,eval]" onnxruntime sherpa-onnx

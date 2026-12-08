@@ -95,7 +95,7 @@ function createWindow() {
     show: !isSmoke,
     backgroundColor: "#f6f7f3",
     icon: path.join(__dirname, "assets", "voiceagent.ico"),
-    title: "VoiceAgent · 语音延迟记录",
+    title: "MambaVoiceLab · 语音延迟记录",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

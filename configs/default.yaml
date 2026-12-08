@@ -37,7 +37,7 @@ turn_manager:
   eot_probability_threshold: 0.72
   interruption_probability_threshold: 0.68
   backchannel_max_duration_ms: 600
-  normal_silence_timeout_ms: 420
+  normal_silence_timeout_ms: 600
   conservative_silence_timeout_ms: 1100
   speculative_generation_enabled: false
 

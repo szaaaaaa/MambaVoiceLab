@@ -19,6 +19,7 @@ import { SentenceBuffer, SpeechWsClient } from "@voice-agent/speech";
 import {
   HybridTurnManager,
   isPureStopCommand,
+  hasInterruptCue,
   PlaybackAwareHistory,
   type TurnContextSnapshot,
   type TurnStrategy,
@@ -133,8 +134,7 @@ export class PiVoiceSessionController {
   private playbackCharIndex = 0;
   private activeAssistantRaw = "";
   private activeAssistantSpeakable = "";
-  private activeGenerationId: string | null = null;
-  private activeGenerationTag = 0;
+  private activeGeneration: ReturnType<GenerationTracker["startGeneration"]> | null = null;
   private pendingInterruption: TurnContextSnapshot | null = null;
   private bargeInAwaitingNewUtterance = false;
   private lastSubmittedText = "";
@@ -412,6 +412,9 @@ export class PiVoiceSessionController {
     this.ctx = ctx;
     if (!this.enabled) return;
 
+    if (this.activeGeneration && (this.assistantSpeaking || this.playbackCharIndex < this.activeAssistantSpeakable.length)) {
+      this.cancelActiveSpeech("reply_replaced");
+    }
     if (this.pendingLatency && event.prompt === this.pendingLatency.transcript) {
       this.latencyTraceId = this.pendingLatency.traceId;
       this.latencyTextMarked = false;
@@ -456,7 +459,7 @@ export class PiVoiceSessionController {
     const delta = event.assistantMessageEvent.delta ?? "";
     if (!delta) return;
 
-    if (!this.activeGenerationId) {
+    if (!this.activeGeneration) {
       this.prepareAssistantGeneration();
     }
     const turnId = this.tracker.ids.turnId;
@@ -549,9 +552,7 @@ export class PiVoiceSessionController {
     this.activeAssistantRaw = "";
     this.activeAssistantSpeakable = "";
     this.playbackCharIndex = 0;
-    const gen = this.tracker.startGeneration();
-    this.activeGenerationId = gen.generationId;
-    this.activeGenerationTag = gen.generationTag;
+    this.activeGeneration = this.tracker.startGeneration();
   }
 
   private flushRemainingSpeech(): void {
@@ -572,27 +573,25 @@ export class PiVoiceSessionController {
     charStart: number,
     charEnd: number,
   ): void {
-    if (!this.activeGenerationId || !this.transport.isConnected()) return;
+    if (!this.activeGeneration || !this.transport.isConnected()) return;
+    const { turnId, generationId, generationTag } = this.activeGeneration;
     this.activeAssistantSpeakable = this.activeAssistantSpeakable
       ? `${this.activeAssistantSpeakable} ${text}`
       : text;
-    const turnId = this.tracker.ids.turnId;
-    if (turnId) {
-      this.history.recordAssistantReply(turnId, this.activeAssistantRaw, this.activeAssistantSpeakable);
-    }
+    this.history.recordAssistantReply(turnId, this.activeAssistantRaw, this.activeAssistantSpeakable);
     this.transport.sendEvent(
       "tts.synthesize",
       {
         sessionId: this.tracker.ids.sessionId,
         turnId,
-        generationId: this.activeGenerationId,
+        generationId,
       },
       {
         sentence_index: sentenceIndex,
         text,
         char_start: charStart,
         char_end: charEnd,
-        generation_tag: this.activeGenerationTag,
+        generation_tag: generationTag,
         speaker_profile: this.speakerProfile,
         ...(this.latencyTraceId ? {
           trace_id: this.latencyTraceId,
@@ -626,13 +625,14 @@ export class PiVoiceSessionController {
     this.markLatency("cancelled");
     this.latencyTraceId = undefined;
     const heardChars = this.playbackCharIndex;
-    const cancelled = this.tracker.cancelCurrentGeneration();
+    const cancelled = this.activeGeneration;
+    if (cancelled) this.tracker.cancelGeneration(cancelled.generationId, cancelled.generationTag);
     if (cancelled && this.transport.isConnected()) {
       this.transport.sendEvent(
         "generation.cancel",
         {
           sessionId: this.tracker.ids.sessionId,
-          turnId: this.tracker.ids.turnId,
+          turnId: cancelled.turnId,
           generationId: cancelled.generationId,
         },
         {
@@ -644,8 +644,7 @@ export class PiVoiceSessionController {
       );
     }
     this.sentenceBuffer.reset();
-    this.activeGenerationId = null;
-    this.activeGenerationTag = 0;
+    this.activeGeneration = null;
     this.assistantSpeaking = false;
     this.assistantDucked = false;
     return heardChars;
@@ -662,9 +661,11 @@ export class PiVoiceSessionController {
 
     if (event.type === "playback.cursor") {
       const p = event.payload as EventPayloadMap["playback.cursor"];
+      if (event.generation_id && event.generation_id !== this.activeGeneration?.generationId) return;
       this.playbackCharIndex = p.played_char_index;
       this.assistantSpeaking = p.mode === "playing" || p.mode === "ducked";
       this.assistantDucked = p.mode === "ducked";
+      if (this.inSpeech) this.markPlaybackOverlap();
       const turnId = this.tracker.ids.turnId;
       if (turnId && p.mode === "playing" && this.metrics.getTurn(turnId)?.audiblePlayMs === undefined) {
         this.metrics.mark(turnId, { audiblePlayMs: performance.now() });
@@ -686,11 +687,8 @@ export class PiVoiceSessionController {
       this.inSpeech = true;
       this.speechStartPtsMs = p.speech_start_pts_ms;
       this.bargeInTriggeredForCurrentSpeech = false;
-      this.echoReference = this.assistantSpeaking || this.assistantDucked ? this.activeAssistantSpeakable : undefined;
-      if (this.bargeIn === "partial" && this.assistantSpeaking && !this.assistantDucked) {
-        this.assistantDucked = true;
-        this.sendAudioControl("duck", 0.15);
-      }
+      this.echoReference = undefined;
+      this.markPlaybackOverlap();
       this.refreshStatus();
       return;
     }
@@ -703,9 +701,10 @@ export class PiVoiceSessionController {
 
     if (event.type === "asr.partial") {
       if (this.bargeIn === "final") return;
-      if (!this.inSpeech || this.bargeInTriggeredForCurrentSpeech || !(this.assistantSpeaking || this.assistantDucked)) return;
+      if (!this.inSpeech || this.bargeInTriggeredForCurrentSpeech) return;
       const p = event.payload as EventPayloadMap["asr.partial"];
       const text = p.text.trim();
+      if (!this.canInterruptReply(text)) return;
       const reference = this.echoReference || this.activeAssistantSpeakable;
       if (!text || this.isAssistantEcho(text, reference)) return;
       const decision = this.turnManager.evaluate({
@@ -727,10 +726,12 @@ export class PiVoiceSessionController {
       const p = event.payload as EventPayloadMap["asr.final"];
       if (p.trace_id) this.markLatency("asr_received", p.trace_id);
       const finalText = p.text.trim();
+      const pureStop = isPureStopCommand(finalText);
       const echoReference = this.echoReference;
       const interruptedEarly = this.bargeInTriggeredForCurrentSpeech;
+      const canInterrupt = this.canInterruptReply(finalText);
       this.clearCurrentSpeech();
-      if (interruptedEarly && (!finalText || isPureStopCommand(finalText))) {
+      if ((interruptedEarly && !finalText) || (pureStop && this.speechMutedForReply)) {
         if (p.trace_id && finalText) this.markLatency("ignored", p.trace_id);
         this.finishLocalStop();
         return;
@@ -742,7 +743,7 @@ export class PiVoiceSessionController {
       }
 
       const speechDur = Math.max(0, p.audio_end_pts_ms - p.audio_start_pts_ms);
-      if (!interruptedEarly && (echoReference !== undefined || this.assistantSpeaking || this.assistantDucked)) {
+      if (!interruptedEarly && canInterrupt) {
         if (this.isAssistantEcho(finalText, echoReference || this.activeAssistantSpeakable)) {
           if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.assistantDucked = false;
@@ -769,7 +770,7 @@ export class PiVoiceSessionController {
           return;
         }
         this.triggerBargeInInterrupt(decision.reason);
-        if (isPureStopCommand(finalText)) {
+        if (pureStop) {
           if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.finishLocalStop();
           return;
@@ -778,6 +779,22 @@ export class PiVoiceSessionController {
 
       this.submitFinalUserTranscript(finalText, p.trace_id);
     }
+  }
+
+  private markPlaybackOverlap(): void {
+    if (!this.assistantSpeaking || this.bargeInTriggeredForCurrentSpeech) return;
+    this.echoReference ??= this.activeAssistantSpeakable;
+    if (this.bargeIn === "partial" && !this.assistantDucked) {
+      this.assistantDucked = true;
+      this.sendAudioControl("duck", 0.15);
+    }
+  }
+
+  private canInterruptReply(text: string): boolean {
+    if (this.echoReference !== undefined || this.assistantSpeaking || this.assistantDucked) return true;
+    // An idle cursor can mean TTS is still synthesizing the next segment.
+    return this.activeGeneration !== null && hasInterruptCue(text) &&
+      (this.playbackCharIndex < this.activeAssistantSpeakable.length || this.ctx?.isIdle() === false);
   }
 
   private clearCurrentSpeech(): void {
@@ -801,7 +818,7 @@ export class PiVoiceSessionController {
   }
 
   private triggerBargeInInterrupt(reason: string): void {
-    const prevTurnId = this.tracker.ids.turnId;
+    const prevTurnId = this.activeGeneration?.turnId;
     this.speechMutedForReply = true;
     const heardChars = this.cancelActiveSpeech(reason);
     if (prevTurnId) {

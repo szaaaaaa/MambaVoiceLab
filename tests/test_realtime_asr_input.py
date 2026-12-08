@@ -140,20 +140,26 @@ def test_whisper_step_passes_attention_mask_and_long_token_budget() -> None:
     assert seen_gen_kwargs["max_new_tokens"] >= 256
 
 
-@pytest.mark.parametrize(("partial", "expected_ms", "stop"), [
-    ("帮我看一下报错", 420, False),
-    ("我想改一下那个", 1100, False),
-    ("还是先看看，", 1100, False),
-    ("停下", 420, False),
-    ("停下", 220, True),
+@pytest.mark.parametrize(("partial", "expected_ms", "stop", "continued_text"), [
+    ("帮我看一下报错", 600, False, None),
+    ("我想改一下那个", 1100, False, None),
+    ("还是先看看，", 1100, False, None),
+    ("停下", 600, False, None),
+    ("停下", 760, True, None),
+    ("先停", 1580, True, "先停，我查一下日志。"),
 ])
 def test_local_ws_adaptive_eot_and_fresh_partials(
-    monkeypatch: pytest.MonkeyPatch, partial: str, expected_ms: int, stop: bool,
+    monkeypatch: pytest.MonkeyPatch, partial: str, expected_ms: int, stop: bool, continued_text: str | None,
 ) -> None:
     runtime = InferenceRuntimeManager()
     monkeypatch.setattr(runtime.asr, "_hf_asr_model", object())
     monkeypatch.setattr(runtime.asr, "active_backend", "transformers:fixture")
-    monkeypatch.setattr(runtime.asr, "_run_hf_whisper_step", lambda *_args, **_kwargs: partial)
+    def decode(state: Any, **_kwargs: Any) -> str:
+        if continued_text and state.realtime_voiced_samples > 16 * 320:
+            return continued_text
+        return partial
+
+    monkeypatch.setattr(runtime.asr, "_run_hf_whisper_step", decode)
     monkeypatch.setattr(runtime.vad, "score_frame", lambda pcm: float(np.any(pcm)))
     monkeypatch.setattr(runtime.turn_adapter, "step", lambda *_args, **_kwargs: SimpleNamespace(
         p_completion=0.01, p_floor_taking=0.99, p_non_floor_feedback=0, adapter_version="fixture", inference_time_ms=0,
@@ -203,8 +209,8 @@ def test_local_ws_adaptive_eot_and_fresh_partials(
 
         monkeypatch.setattr(runtime.vad, "score_frame", count_score)
         monkeypatch.setattr(runtime.asr, "finalize_utterance", finalize)
-        for index in range(16, 77):
-            frame(index, False)
+        for index in range(16, 112):
+            frame(index, bool(continued_text) and 47 <= index < 57)
         send("model.switch", {"target": "sentinel"})
         while True:
             event = ws.receive_json()
@@ -216,9 +222,10 @@ def test_local_ws_adaptive_eot_and_fresh_partials(
     if os.getenv("VOICE_AGENT_REPLAY_REPORT") == "1":
         print(f"EOT_REPLAY {partial=!r} {stop=} {finalized_at=} partial_events={len(partials)}")
     assert finalized_at == [expected_ms]
-    assert len(partials) == 1 and partials[0]["stability"] == 0
+    assert [p["text"] for p in partials] == ([partial, continued_text, continued_text] if continued_text else [partial])
+    assert partials[0]["stability"] == 0
     assert partials[0]["speech_duration_ms"] == 300
-    assert [event["payload"]["text"] for event in events if event["type"] == "asr.final"] == [partial]
+    assert [event["payload"]["text"] for event in events if event["type"] == "asr.final"] == [continued_text or partial]
 
 
 def test_ws_reports_actual_preroll_but_excludes_it_from_turn_duration(monkeypatch: pytest.MonkeyPatch) -> None:
