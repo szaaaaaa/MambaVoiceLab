@@ -831,17 +831,20 @@ class NemotronStreamingASR:
     def finalize_utterance(self, session_id: str) -> ASRStepOutput:
         t0 = time.perf_counter()
         state = self._sessions.get(session_id)
+        decoded = False
         if state is not None and self._has_loaded_backend and state.accumulated_samples > 0:
             # Reuse the last partial only when strictly zero new voiced speech arrived since that decode.
             if self._x_asr_recognizer is not None:
                 with self._model_lock:
                     state.last_partial = self._run_x_asr_step(state, final=True)
+                    decoded = True
             elif not (
                 state.last_realtime_decode_samples
                 and state.last_partial
                 and state.realtime_voiced_samples == state.last_decode_voiced_samples
             ):
                 state.last_partial = self._run_asr_step(state, extract_features=False)
+                decoded = True
         text = state.last_partial if state else ""
         if state is not None:
             state.buffer.clear()
@@ -858,6 +861,7 @@ class NemotronStreamingASR:
         return ASRStepOutput(
             partial_text=text,
             is_final=True,
+            decoded=decoded,
             encoder_taps=None,
             compute_time_ms=elapsed_ms,
         )

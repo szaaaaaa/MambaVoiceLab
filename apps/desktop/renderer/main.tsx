@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { InterruptionRecordings } from "./interruption-recordings";
-import { columns, latencyRows, latencyRowStatus, latencySummaries, parseLatencyMark, recordingMarks, type LatencyMark, type RecordingKind } from "./latency";
+import { Bottlenecks, download } from "./bottlenecks";
+import { RecordingReview, type Session } from "./interruption-recordings";
+import { parseLatencyMark, recordingMarks, type LatencyMark, type RecordingKind } from "./latency";
 import "./latency.css";
 
 declare global {
@@ -15,198 +16,248 @@ declare global {
   }
 }
 
-type Recording = "idle" | "connecting" | "recording" | "stopped";
+type Capture = { id: string; startedAt: string; marks: LatencyMark[]; dropped: boolean };
 
 function Recorder() {
-  const socket = useRef<WebSocket | null>(null);
-  const connectionTimer = useRef<number | undefined>(undefined);
-  const attempt = useRef(0);
-  const begunAt = useRef("");
-  const [state, setState] = useState<Recording>("idle");
-  const [marks, setMarks] = useState<LatencyMark[]>([]);
+  const exportDialog = useRef<HTMLDialogElement>(null);
+  const [base, setBase] = useState("");
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [history, setHistory] = useState<Capture[]>([]);
+  const [id, setId] = useState("");
+  const [light, setLight] = useState(false);
+  const [lightId, setLightId] = useState("");
+  const [live, setLive] = useState<Capture>();
+  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [dropped, setDropped] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [kind, setKind] = useState<RecordingKind>("latency");
-  const rows = useMemo(() => latencyRows(marks), [marks]);
-  const isInterruption = kind === "interruption";
-  const rowCount = rows.length;
-  const active = state === "connecting" || state === "recording";
+  const [busy, setBusy] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const full = sessions.find(s => s.state === "recording");
+  const active = lightId || full?.session_id;
+  const selected = active || id;
+  const current = sessions.find(s => s.session_id === selected);
+  const snapshot = history.find(s => s.id === selected);
+  const preview = live?.id === active ? live : undefined;
+  const capture = active ? preview : snapshot;
+  const route = "/v1/interruption-recordings";
 
-  useEffect(() => () => {
-    attempt.current += 1;
-    window.clearTimeout(connectionTimer.current);
-    socket.current?.close();
+  async function request(path = "", method?: string, body: object = {}) {
+    const res = await fetch(base + route + path, {
+      cache: "no-store", ...(method && { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    if (!res.ok) {
+      if (res.status === 404 && path === "") {
+        throw new Error("当前语音后端未加载完整录制功能。请重启语音后端，再开始记录。");
+      }
+      if (res.status === 405 && method === "DELETE") {
+        throw new Error("当前语音后端未加载删除功能。请重启语音后端，再试一次。");
+      }
+      const failure = await res.json().catch(() => ({}));
+      throw new Error(typeof failure.detail === "string" ? failure.detail : "请确认新版语音后端已启动。");
+    }
+    return res.json();
+  }
+
+  useEffect(() => {
+    const config = window.voiceAgentDesktop?.getBackendConfig();
+    if (config) void config.then(({ apiBase }) => setBase(apiBase)).catch(() => setError("无法取得语音后端地址。"));
+    else setBase(import.meta.env.DEV ? "http://127.0.0.1:8765" : window.location.origin);
   }, []);
 
-  function stop(message = "") {
-    attempt.current += 1;
-    window.clearTimeout(connectionTimer.current);
-    const current = socket.current;
-    socket.current = null;
-    current?.close();
-    setState("stopped");
-    setNotice(message);
+  useEffect(() => {
+    if (!base || busy || lightId) return;
+    let timer: number;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const list: Session[] = await request();
+        if (cancelled) return;
+        setHistoryError("");
+        setSessions(list);
+        setId(previous => list.find(s => s.state === "recording")?.session_id ||
+          (previous.startsWith("light-") || list.some(s => s.session_id === previous) ? previous : list[0]?.session_id ?? ""));
+      } catch (reason) {
+        if (!cancelled) setHistoryError((reason as Error).message);
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 1200);
+    };
+    void poll();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [base, busy, lightId]);
+
+  function finishLight(result?: Capture) {
+    if (result) {
+      setHistory(old => [result, ...old]);
+      setId(result.id);
+    }
+    setLightId("");
   }
 
-  async function start() {
-    const run = ++attempt.current;
-    setState("connecting");
-    setNotice("");
-    connectionTimer.current = window.setTimeout(() => {
-      if (attempt.current === run) stop("连接超时。请确认语音后端已启动。");
-    }, 5000);
-    try {
-      const base = window.voiceAgentDesktop
-        ? (await window.voiceAgentDesktop.getBackendConfig()).apiBase
-        : import.meta.env.DEV ? "http://127.0.0.1:8765" : window.location.origin;
-      const health = await fetch(new URL("/health", base), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(3500),
-      });
-      if (!health.ok) throw new Error("Voice backend health check failed");
-      const { latency_trace_version: version } = await health.json();
-      if (attempt.current !== run) return;
-      if (version !== 2) {
-        stop("当前语音后端版本不支持延迟记录。请重启运行语音的 Pi 客户端，再开始记录。");
-        return;
+  useEffect(() => {
+    if (!active) return;
+    const url = new URL("/ws/v1/latency", base);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(url);
+    const turns = new Set<string>();
+    let result: Capture | undefined;
+    const timer = window.setTimeout(() => ws.close(), 5000);
+    ws.onmessage = ({ data }) => {
+      let value;
+      try { value = JSON.parse(data); } catch { return; }
+      if (value?.kind === "ready") {
+        window.clearTimeout(timer);
+        result = { id: active, startedAt: new Date().toISOString(), marks: [], dropped: false };
+      } else if (!result) return;
+      else if (value?.kind === "dropped") result = { ...result, dropped: true };
+      else {
+        const mark = parseLatencyMark(value);
+        if (!mark) return;
+        if (mark.stage === "speech_end") turns.add(mark.traceId);
+        if (!turns.has(mark.traceId)) return;
+        result = { ...result, marks: [...result.marks, mark] };
       }
-      const url = new URL("/ws/v1/latency", base);
-      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(url);
-      const recordedTurns = new Set<string>();
-      let ready = false;
-      socket.current = ws;
-      ws.onmessage = ({ data }) => {
-        if (socket.current !== ws) return;
-        let value;
-        try { value = JSON.parse(data); } catch { return; }
-        if (value?.kind === "ready") {
-          ready = true;
-          window.clearTimeout(connectionTimer.current);
-          if (!begunAt.current) begunAt.current = new Date().toISOString();
-          setState("recording");
-        } else if (value?.kind === "dropped") {
-          setDropped(true);
-        } else {
-          const mark = parseLatencyMark(value);
-          if (!mark) return;
-          if (mark.stage === "speech_end") recordedTurns.add(mark.traceId);
-          if (recordedTurns.has(mark.traceId)) setMarks((previous) => [...previous, mark]);
-        }
-      };
-      ws.onclose = () => {
-        if (socket.current === ws) stop(ready
-          ? "与语音后端的连接已断开。已收到的记录可导出。"
-          : "语音后端在线，但延迟记录通道未建立。请重新开始记录。");
-      };
-    } catch {
-      if (attempt.current === run) stop("无法连接语音后端。");
+      setLive(result);
+    };
+    ws.onclose = () => {
+      if (lightId) finishLight(result && { ...result, dropped: true });
+      setNotice(lightId ? (result ? "实时连接断开，已收到的记录仍可导出。" : "无法建立延迟记录通道。")
+        : "实时预览已断开，请停止录制后核对本机会话。");
+    };
+    return () => {
+      window.clearTimeout(timer);
+      ws.onmessage = ws.onclose = null;
+      ws.close();
+      setLive(undefined);
+    };
+  }, [base, active, lightId]);
+
+  async function act(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try { await action(); } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function toggle() {
+    if (lightId) return finishLight(preview);
+    if (full) {
+      const saved = await request(`/${full.session_id}/stop`, "POST");
+      setSessions(list => list.map(s => s.session_id === full.session_id ? saved : s));
+      setId(full.session_id);
+      return;
+    }
+    const res = await fetch(base + "/health", { cache: "no-store", signal: AbortSignal.timeout(3500) });
+    if (!res.ok) throw new Error("请确认语音后端已启动。");
+    const info = await res.json();
+    if (info.latency_trace_version !== 2 || (!light && !info.turn_diagnostics_version))
+      throw new Error("当前语音后端不支持此记录模式，请重启新版语音后端。");
+    if (light) return setLightId("light-" + Date.now());
+    const created: Session = await request("", "POST");
+    setSessions(list => [created, ...list.filter(s => s.session_id !== created.session_id)]);
+    setId(created.session_id);
+  }
+
+  async function exportSession() {
+    if (snapshot) {
+      const jsonl = [{ kind: "capture", version: 1, recording: "latency", startedAt: snapshot.startedAt, dropped: snapshot.dropped },
+        ...recordingMarks(snapshot.marks, "latency")].map(row => JSON.stringify(row)).join("\n") + "\n";
+      if (!window.voiceAgentDesktop) return download("voiceagent-latency.jsonl", jsonl, "application/x-ndjson");
+      const result = await window.voiceAgentDesktop.exportLogs(jsonl, "latency");
+      if (result.saved) setNotice(`已保存到 ${result.path}`);
+    } else if (current) {
+      const link = document.createElement("a");
+      link.href = base + route + `/${selected}/export`;
+      link.download = `interruption-${selected}.zip`;
+      link.click();
     }
   }
 
-  async function exportLog() {
-    setSaving(true);
-    setNotice("");
-    try {
-      const jsonl = [{ kind: "capture", version: 1, recording: "latency", startedAt: begunAt.current, dropped },
-        ...recordingMarks(marks, "latency")].map((row) => JSON.stringify(row)).join("\n") + "\n";
-      if (window.voiceAgentDesktop) {
-        const result = await window.voiceAgentDesktop.exportLogs(jsonl, "latency");
-        if (result.saved) setNotice(`已保存到 ${result.path}`);
-      } else {
-        const url = URL.createObjectURL(new Blob([jsonl], { type: "application/x-ndjson" }));
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "voiceagent-latency.jsonl";
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
-    } catch {
-      setNotice("保存失败，记录仍可重新导出。");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const status = { idle: "未记录", connecting: "连接中", recording: "记录中", stopped: "已停止" }[state];
-  const summaries = latencySummaries(rows);
-
-  return (
-    <main className="recorder">
-      <header>
-        <div className="heading">
-          <span>MambaVoiceLab</span>
-          <h1>{isInterruption ? "打断记录" : "语音延迟记录"}</h1>
-        </div>
-        {!isInterruption && <span className={`status ${state}`} role="status"><i />{status}</span>}
-      </header>
-
-      <nav className="recording-views" aria-label="记录类型">
-        <button aria-pressed={!isInterruption} onClick={() => setKind("latency")}>延迟记录</button>
-        <button aria-pressed={isInterruption} onClick={() => setKind("interruption")}>打断记录</button>
-      </nav>
-      {isInterruption ? <InterruptionRecordings /> : <>
-      <section className="controls" aria-label="记录控制">
-        <button className="primary" onClick={() => active ? stop() : void start()} disabled={saving}>
-          {active ? "停止记录" : "开始记录"}
-        </button>
-        <button onClick={() => void exportLog()} disabled={!rowCount || active || saving}>
-          {saving ? "正在保存…" : "导出延迟记录"}
-        </button>
-        <span>{rowCount} 轮</span>
+  const state = lightId && !preview ? "connecting" : active ? "recording" : current || snapshot ? "stopped" : "idle";
+  const lightweight = active ? !!lightId : light;
+  return <main className="recorder">
+    <header>
+      <div className="heading">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 14v4m5-9v14m6-19v24m6-18v12m5-9v6" /></svg>
+        <h1>语音会话诊断</h1>
+      </div>
+      <span className={`status ${state}`} role="status"><i />
+        {{idle:"未记录", connecting:"连接中", recording:"记录中", stopped:"已停止"}[state]}
+        {full && !lightId && ` · ${((full.duration_ms ?? 0) / 1000).toFixed(1)} 秒`}
+      </span>
+      <section className="controls" aria-label="录制控制">
+      <select aria-label="录制模式" disabled={busy || !!active} value={lightweight ? "light" : "full"} onChange={e => setLight(e.target.value === "light")}>
+        <option value="full">完整诊断</option><option value="light">轻量计时</option>
+      </select>
+      <button className={active ? "primary stop" : "primary start"} disabled={busy || !base} onClick={() => void act(toggle)}>{active ? "停止记录" : "开始记录"}</button>
+      {full && !lightId && <button disabled={busy} onClick={() => void act(async () => {
+        const marker = await request(`/${full.session_id}/marker`, "POST");
+        setNotice(`已标记问题 · ${(marker.at_ms / 1000).toFixed(2)} 秒`);
+      })}>标记问题</button>}
       </section>
-
-      {notice && <p className="notice" role="status">{notice}</p>}
-      {dropped && <p className="notice" role="alert">部分事件传输丢失，统计可能不完整。</p>}
-      {rows.at(-1)?.piTraceVersion === 0 && (
-        <p className="notice" role="alert">当前 Pi 客户端仍在用旧版语音插件。请退出并重新打开 Pi 客户端，再开始一轮语音对话。</p>
-      )}
-
-      {rowCount === 0 ? (
-        <section className="empty">
-          <p>{state === "recording" ? "等待语音回合" : "暂无回合记录"}</p>
-          <span>开始记录后，在当前 Pi 语音会话中照常对话。</span>
-        </section>
-      ) : (
-        <section className="measurements" aria-label="逐轮及分位耗时">
-          <div className="table-label">各阶段耗时 <span>ms</span></div>
-          <div className="table-scroll" tabIndex={0} aria-label="延迟数据表">
-            <table>
-              <thead><tr><th scope="col">回合</th>{columns.map(([label, hint]) =>
-                <th scope="col" title={hint} key={label}>{label}</th>)}</tr></thead>
-              <tbody>
-                {rows.map((row, i) => {
-                  const rowStatus = latencyRowStatus(row, state === "recording");
-                  return <tr key={row.id}>
-                    <th scope="row" title={[row.asr, row.tts].filter(Boolean).join(" / ")}>
-                      {i + 1}{row.usedTool && <small>工具</small>}
-                      {rowStatus && <small title={row.failure}>{rowStatus}</small>}
-                    </th>
-                    {row.phases.map((ms, index) => <td key={columns[index]![0]}>{ms ?? "—"}</td>)}
-                  </tr>;
-                })}
-              </tbody>
-              <tfoot>
-                {summaries.map((group, i) => (
-                  <tr key={i}>
-                    <th scope="row">{i === 0 ? "普通轮" : "工具轮"} P50 / P95</th>
-                    {group.map(({ p50, p95, count }, index) => (
-                      <td key={columns[index]![0]} title={`${count} 个有效测量`}>
-                        {count ? `${p50} / ${p95}` : "—"}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tfoot>
-            </table>
-          </div>
-          <p className="footnote">每列只统计已测得的耗时。尾音来自最后一帧人声，首音按设备输出估算。内容首音跳过常见独立开场语。</p>
-        </section>
-      )}
-      </>}
-    </main>
-  );
+    </header>
+    <div className="session-line">
+      <div className="history">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2" /></svg>
+      <select aria-label="会话历史" disabled={busy || !!active} value={selected} onChange={e => {setId(e.target.value); setError(""); setNotice("");}}>
+        {!selected && <option value="">暂无历史会话</option>}
+        {lightId && <option value={lightId}>轻量 · 本次记录</option>}
+        {history.map(s => <option key={s.id} value={s.id}>轻量 · {new Date(s.startedAt).toLocaleString()}</option>)}
+        {sessions.map(s => <option key={s.session_id} value={s.session_id}>完整 · {new Date(s.started_at).toLocaleString()}{s.state === "incomplete" && " · 不完整"}</option>)}
+      </select>
+      {!active && (snapshot || current) && <button className="icon danger" title="删除会话" aria-label="删除会话" disabled={busy} onClick={() => {
+        if (!window.confirm(snapshot ? "移除此轻量会话？" : "永久删除此会话及其音频、日志和标注？删除后无法恢复。")) return;
+        void act(async () => {
+          if (snapshot) setHistory(list => list.filter(s => s.id !== selected));
+          else {
+            await request(`/${selected}`, "DELETE");
+            setSessions(list => list.filter(s => s.session_id !== selected));
+          }
+          setId(history.find(s => s.id !== selected)?.id ?? "");
+        });
+      }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></button>}
+      </div>
+      <span className="privacy">{lightweight ? "只记录计时和模型标识，关闭前请导出" : "完整诊断会在本机保存三轨音频、转写和事件"}</span>
+      {(snapshot || current || capture?.marks.length) && <button className="export" disabled={busy || (!!active && !capture?.marks.length)} onClick={() => exportDialog.current?.showModal()}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出
+      </button>}
+    </div>
+    <dialog className="export-dialog" ref={exportDialog} aria-label="导出会话">
+      <div className="line"><h2>导出会话</h2><button className="icon" aria-label="关闭" onClick={() => exportDialog.current?.close()}>×</button></div>
+      <form className="export-options" method="dialog">
+        <button disabled={busy || !!active || (!snapshot && !current)} onClick={() => void act(exportSession)}>
+          {snapshot || lightId ? "导出计时 JSONL" : "导出完整会话 ZIP"}
+        </button>
+        <div id="report-exports" />
+      </form>
+      <p className="footnote">{active ? "录制中仅可导出实时预览，停止后可导出会话。" : snapshot ? "轻量计时不含录音和正文。" : "ZIP 包含原始录音、转写和标注，请妥善保管。"}</p>
+    </dialog>
+    {(error || historyError) && <p className="notice" role="alert">{error || historyError}</p>}
+    {notice && <p className="notice" role="status">{notice}</p>}
+    {capture?.dropped && <p className="notice" role="alert">部分实时事件传输丢失，统计可能不完整。</p>}
+    {current && (current.state === "incomplete" || current.error || current.end_reason === "backend_exit" ||
+      !!current.missing_tracks?.length || !!Object.keys(current.dropped).length || !!current.counts.audio_gap ||
+      (!active && (!current.counts.mic || !current.counts.output))) && <p className="notice">
+      请检查录制完整性
+      {!current.counts.mic && " · 无麦克风音频"}{!current.counts.output && " · 无输出音频"}
+      {current.state === "incomplete" && " · 录制不完整"}
+      {current.end_reason === "backend_exit" && " · 后端异常退出"}
+      {current.missing_tracks?.length ? ` · 缺少音轨 ${current.missing_tracks.join(" / ")}` : ""}
+      {current.error && ` · 写入失败 ${current.error}`}
+      {!!Object.keys(current.dropped).length && ` · 队列丢失 ${JSON.stringify(current.dropped)}`}
+      {!!current.counts.audio_gap && ` · ${current.counts.audio_gap} 处音频缺口或设备异常`}
+    </p>}
+    {active || snapshot ? <>
+      {capture?.marks.length ? <Bottlenecks key={selected} marks={capture.marks} recording={!!active} /> :
+        <section className="empty"><p>{active ? "等待语音回合" : "未收到语音回合"}</p></section>}
+      {active && !lightId && <p className="footnote">实时预览仅显示连接后收到的回合。停止后从本机读取全部事件和音轨。</p>}
+    </> : current ? <RecordingReview key={selected} current={current} url={base + route + "/" + selected}
+      request={request} act={act} busy={busy} setError={setError} /> :
+      <section className="empty">
+        <svg viewBox="0 0 160 48" aria-hidden="true"><path d="M0 24h34m5-4v8m6-12v16m6-9v2m6-14v26m6-23v20m6-30v40m6-24v8m6-16v24m6-20v16m6-26v36m6-25v14m6-10v6m6-13v20m6-15v10m6-5h37" /></svg>
+        <p>准备记录语音会话</p><span>在 Pi 中对话前点击「开始记录」，回答播完后停止。</span>
+      </section>}
+  </main>;
 }
 
 createRoot(document.getElementById("root")!).render(<Recorder />);

@@ -16,6 +16,8 @@ from uuid import uuid4
 import numpy as np
 from scipy.signal import resample_poly
 
+from inference.audio_io import trace_ms
+
 TRACKS = ("mic", "processed", "output")
 RATE = 16000
 
@@ -35,8 +37,8 @@ class InterruptionRecording:
         self.id = uuid4().hex
         self.path = root / self.id
         self.path.mkdir(parents=True)
-        self.origin = time.monotonic()
-        self.wall_ms = time.time_ns() / 1e6
+        self.origin = time.perf_counter()
+        self.wall_ms = trace_ms()
         self.counts = Counter()
         self.dropped = Counter()
         self.event_sources = {}
@@ -69,7 +71,7 @@ class InterruptionRecording:
             if not self.accepting or self.error:
                 return
             try:
-                self.pending.put_nowait((kind, data, time.monotonic() if when is None else when))
+                self.pending.put_nowait((kind, data, time.perf_counter() if when is None else when))
             except queue.Full:
                 self.dropped[kind] += 1
 
@@ -79,12 +81,12 @@ class InterruptionRecording:
     def status(self):
         result = {**self.meta, "counts": dict(self.counts), "dropped": dict(self.dropped), "error": self.error}
         if self.meta["state"] == "recording":
-            result["duration_ms"] = round(((self.stopped_at or time.monotonic()) - self.origin) * 1000)
+            result["duration_ms"] = round(((self.stopped_at or time.perf_counter()) - self.origin) * 1000)
         return result
 
     def stop(self, reason):
         with self.lock:
-            self.stopped_at = time.monotonic()
+            self.stopped_at = time.perf_counter()
             self.accepting = False
         self.thread.join()
         result = self.status()
@@ -148,7 +150,7 @@ class InterruptionRecording:
                                             "format": samples.dtype.str, "channels": 1,
                                             "wav_frame": max(start, ends[kind]), "wav_frames": len(pcm),
                                             "padded_frames": max(0, gap), "trimmed_frames": trim,
-                                            "device_status": status, "written_at_ms": (time.monotonic() - self.origin) * 1000}) + "\n")
+                                            "device_status": status, "written_at_ms": (time.perf_counter() - self.origin) * 1000}) + "\n")
                     ends[kind] = max(start, ends[kind]) + len(pcm)
                     if ends[kind] - checkpoint[kind] >= RATE:
                         waves[kind].writeframes(b"")
@@ -395,6 +397,80 @@ def mount_recordings(app, root, daemon, snapshot):
             save_json(file, retained + [record])
             return entries(path)
 
+    def review(path):
+        if metadata(path)["state"] == "recording":
+            raise HTTPException(409, "请先停止录制")
+        return read(path / "turn-labels.json", [])
+
+    @app.get("/v1/interruption-recordings/{session_id}/turns")
+    def turns(session_id: str):
+        path = folder(session_id)
+        labels = review(path)
+        frames, marks, decodes = [], [], []
+        epoch = metadata(path)["timebase"]["epoch_ms"]
+        for event in events(path):
+            kind = event["type"]
+            if kind == "latency.mark":
+                marks.append(event["mark"])
+            elif kind == "vad.frame":
+                frames.append(dict(t=round(event["audio_end_epoch_ms"] - epoch, 2),
+                                   id=event.get("trace_id"), frame=event.get("frame_id"),
+                                   db=event.get("rms_db"), vad=event["probability"],
+                                   silence=event.get("silence_ms", 0), vadMs=event.get("vad_compute_ms"),
+                                   queueMs=(event["dequeued_ms"] - event["queued_ms"])
+                                   if event.get("queued_ms") is not None else None))
+            elif kind in ("turn.prediction", "turn.decision") and frames and frames[-1]["frame"] == event["frame_id"]:
+                frame = frames[-1]
+                if kind == "turn.prediction":
+                    frame.update(p=event["p_completion"], floor=event["p_floor_taking"],
+                                 feedback=event["p_non_floor_feedback"], step=event["step_ms"],
+                                 source=event["feature_source"])
+                else:
+                    frame.update(timeout=event["timeoutMs"], reason=event["reason"], action=event["decision"],
+                                 used=event["completionUsed"], previous=event["completion"])
+            elif kind in ("asr.decode", "asr.final"):
+                payload = event.get("payload", event)
+                decodes.append(dict(t=event["at_ms"], id=event.get("trace_id"), text=payload["text"],
+                                    final=kind == "asr.final", compute=payload["compute_ms"]))
+        peaks = []
+        mic = path / "mic.wav"
+        if mic.is_file():
+            try:
+                with wave.open(str(mic), "rb") as source:
+                    while block := source.readframes(RATE * 10):
+                        samples = np.frombuffer(block, "<i2").astype(np.int32)
+                        peak = np.maximum.reduceat(np.abs(samples), np.arange(0, len(samples), RATE // 100))
+                        peaks.extend(peak.tolist())
+            except (EOFError, wave.Error):
+                peaks.clear()
+        return dict(epoch=epoch, frames=frames, marks=marks, decodes=decodes, labels=labels, peaks=peaks)
+
+    @app.put("/v1/interruption-recordings/{session_id}/turn-labels")
+    async def label_turn(session_id: str, body: dict):
+        from math import isfinite
+        async with lock:
+            path = folder(session_id)
+            labels = review(path)
+            key = body.get("id")
+            if key is not None and not any(label["id"] == key for label in labels):
+                raise HTTPException(404, "标注不存在")
+            keep = [label for label in labels if label["id"] != key]
+            if body.get("remove") is not True:
+                start, tail, end = (body.get(k) for k in ("start", "tail", "end"))
+                if not all(type(n) in (int, float) and isfinite(n) for n in (start, tail, end)) or not (
+                    0 <= start <= tail < end <= (metadata(path)["duration_ms"] or 0)
+                ):
+                    raise HTTPException(422, "请检查发声起点、尾音和观察结束时间，均须在录音内")
+                if any(start < label["end"] and end > label["start"] for label in keep):
+                    raise HTTPException(422, "观察窗口重叠，请调整边界或编辑已有标注")
+                kind = body.get("kind")
+                if kind not in ("end", "pause", "hesitation", "noise", "feedback", "interrupt"):
+                    raise HTTPException(422, "无效的停顿类别")
+                keep.append(dict(id=key or uuid4().hex, start=start, tail=tail, end=end, kind=kind))
+            keep.sort(key=lambda label: label["start"])
+            save_json(path / "turn-labels.json", keep)
+            return keep
+
     @app.get("/v1/interruption-recordings/{session_id}/events")
     def excerpt(session_id: str, start: float, end: float):
         path = folder(session_id)
@@ -418,7 +494,7 @@ def mount_recordings(app, root, daemon, snapshot):
             archive = Path(tmp.name)
         try:
             with ZipFile(archive, "w", ZIP_DEFLATED) as out:
-                filenames = ("events.jsonl", "audio-index.jsonl",
+                filenames = ("events.jsonl", "audio-index.jsonl", "turn-labels.json",
                              *(f"{track}.{ext}" for track in TRACKS for ext in ("pcm", "wav")))
                 for name in filenames:
                     file = path / name

@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -35,6 +36,7 @@ from inference.audio_io import (
     LocalAudioDaemon,
     compute_rms_db,
     list_audio_devices,
+    trace_ms,
 )
 from inference.dictation import DictationController
 from inference.interruption_recording import mount_recordings
@@ -49,7 +51,9 @@ from inference.runtime_manager import VALID_TURN_STRATEGIES, InferenceRuntimeMan
 from inference.turn_adapter.smart_turn import SMART_TURN_SAMPLES
 
 # Keep the hesitation vocabulary in sync with packages/interaction/turn-manager.ts.
-_ZH_HOLD = ("那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃")
+_ZH_HOLD = ("那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃",
+            "比如说", "例如", "改成", "改为", "请帮我", "麻烦帮我")
+_ZH_REQUEST_PREFIX = frozenset(("请问", "我想问一下", "我想知道", "能不能帮我"))
 _EN_HOLD = frozenset("um uh er and or but so because like well the a to of that".split())
 
 
@@ -58,7 +62,7 @@ def _looks_incomplete(text: str) -> bool:
     if text.endswith(("...", "…", ",", "，", "、", "-", "—")):
         return True
     text = re.sub(r"[.,!?;:。！？，、；：]+$", "", text).rstrip()
-    return text.endswith(_ZH_HOLD) or (bool(text) and text.split()[-1] in _EN_HOLD)
+    return text in _ZH_REQUEST_PREFIX or text.endswith(_ZH_HOLD) or (bool(text) and text.split()[-1] in _EN_HOLD)
 
 
 class AgentTurnRequest(BaseModel):
@@ -289,6 +293,8 @@ def create_app(
 
     def trace_latency(trace_id: str, stage: str, at_ms: float, **metadata: Any) -> None:
         mark = {"traceId": trace_id, "stage": stage, "atMs": at_ms, **metadata}
+        if recording := daemon.interruption_recording:
+            recording.push("event", dict(type="latency.mark", mark=mark), recording.origin + (at_ms - recording.wall_ms) / 1000)
         for queue in latency_listeners:
             if queue.full():
                 queue.get_nowait()
@@ -360,6 +366,7 @@ def create_app(
             "vad_start": runtime.vad_start_threshold,
             "vad_end": runtime.vad_end_threshold,
             "turn_strategy": runtime.turn_strategy,
+            "turn_config": runtime.config.get("turn_manager", {}),
             "barge_in": runtime.barge_in,
         }
 
@@ -401,6 +408,7 @@ def create_app(
             "status": "ok",
             "version": "2.0.0",
             "latency_trace_version": 2,
+            "turn_diagnostics_version": 1,
             "interruption_trace_version": 1,
             "latency_trace_controller": local_controller_trace_version if local_controller else None,
             "vram": runtime.vram_telemetry(),
@@ -547,9 +555,17 @@ def create_app(
         output_device: int | str | None = None
         tts_queue: asyncio.Queue[EventEnvelope] = asyncio.Queue(maxsize=64)
         trace_ids: deque[str] = deque(maxlen=8)
-        local_mic_queue: asyncio.Queue[tuple[np.ndarray, float, float]] = asyncio.Queue(maxsize=64)
+        local_mic_queue: asyncio.Queue[tuple[np.ndarray, float, float, float]] = asyncio.Queue(maxsize=64)
         tts_seq = 0
         frame_counter = 0
+        utterance_id = ""
+        endpoint_info: dict[str, Any] = {}
+
+        def pi_time(event: EventEnvelope) -> float:
+            value = event.payload.get("at_ms")
+            if type(value) in (float, int) and trace_ms() - 60_000 < value < trace_ms() + 1000:
+                return value
+            return event.timestamp_ms
         push_to_talk = False
         last_speech_pts_ms = 0.0
         last_partial = ""
@@ -573,6 +589,8 @@ def create_app(
             ) and (recording := daemon.interruption_recording):
                 data = dict(type=event.type, component="backend", voice_session_id=session_id,
                             generation_id=event.generation_id, payload=event.payload)
+                if event.type.startswith(("vad.", "asr.")):
+                    data.update(trace_id=utterance_id, frame_id=frame_counter)
                 if event.type == "asr.final":
                     data.update(trace_id=event.event_id, audio_end_ms=(
                         daemon.capture_timestamp_ms(last_speech_pts_ms) - recording.wall_ms))
@@ -589,20 +607,21 @@ def create_app(
             if role == "controller":
                 await broadcast_to_observers(event)
 
-        async def finish_utterance(endpoint_ms: float) -> None:
+        async def finish_utterance(endpoint_ms: float, *, manual: bool = False) -> None:
             nonlocal last_traced_speech
             sess = runtime.get_session(session_id)
             sess.in_speech = False
             if audio_mode == "local_device":
-                record_event("asr.finalize", "asr", audio_start_pts_ms=sess.speech_start_pts_ms,
+                record_event("asr.finalize", "asr", trace_id=utterance_id, audio_start_pts_ms=sess.speech_start_pts_ms,
                              audio_end_pts_ms=last_speech_pts_ms, voice_session_id=session_id)
             try:
+                finalize_ms = trace_ms()
                 final_out = runtime.asr.finalize_utterance(session_id)
             except Exception as exc:
                 if audio_mode == "local_device":
                     record_event("asr.error", "asr", operation="finalize", error_type=type(exc).__name__)
                 raise
-            final_ms = time.time_ns() / 1e6
+            final_ms = trace_ms()
             if final_out.partial_text or audio_mode == "local_device":
                 event = make_event(
                     "asr.final",
@@ -616,6 +635,8 @@ def create_app(
                     },
                 )
                 if (latency_listeners or daemon.interruption_recording) and audio_mode == "local_device":
+                    if utterance_id:
+                        event.event_id = utterance_id
                     trace_id = event.event_id
                     if controller_trace_version:
                         trace_ids.append(trace_id)
@@ -623,8 +644,9 @@ def create_app(
                     trace_latency(trace_id, "speech_end", daemon.capture_timestamp_ms(last_speech_pts_ms),
                                   sessionId=session_id, asr=event.payload["model_id"],
                                   piTraceVersion=controller_trace_version)
-                    trace_latency(trace_id, "endpoint", endpoint_ms)
-                    trace_latency(trace_id, "asr_final", final_ms)
+                    trace_latency(trace_id, "endpoint", endpoint_ms, **({"reason": "ptt"} if manual else endpoint_info))
+                    trace_latency(trace_id, "asr_final", final_ms, finalizeMs=finalize_ms,
+                                  reused=bool(final_out.partial_text and not final_out.decoded))
                     onset = daemon.capture_timestamp_ms(sess.speech_start_pts_ms)
                     overlapped = playback_overlap or partial_barge_stop is not None
                     last_traced_speech = (trace_id, onset, overlapped)
@@ -645,11 +667,13 @@ def create_app(
                 await send_json_event(event)
 
         async def ingest_mic_pcm(
-            pcm16: np.ndarray, pts_ms: float, rms_db: float | None = None
+            pcm16: np.ndarray, pts_ms: float, rms_db: float | None = None, queued_ms: float | None = None
         ) -> None:
             nonlocal frame_counter, last_speech_pts_ms, last_partial, barge_in_cancelled
             nonlocal playback_overlap, partial_barge_stop
             nonlocal completion_probability, smart_turn_probability
+            nonlocal utterance_id, endpoint_info
+            dequeued_ms = trace_ms()
             frame_counter += 1
             sess = runtime.get_session(session_id)
             if audio_mode == "local_device":
@@ -658,11 +682,10 @@ def create_app(
                 if sess.in_speech and sess.assistant_speaking:
                     playback_overlap = True
 
+            vad_started = trace_ms()
             vad_prob = runtime.vad.score_frame(pcm16)
-            if audio_mode == "local_device" and daemon.interruption_recording:
-                record_event("vad.frame", "vad", voice_session_id=session_id, pts_ms=pts_ms,
-                             audio_end_epoch_ms=daemon.capture_timestamp_ms(pts_ms),
-                             probability=vad_prob, playback=sess.assistant_speaking)
+            vad_ms = trace_ms() - vad_started
+            recording = daemon.interruption_recording if audio_mode == "local_device" else None
             vad_event_kind = "ongoing"
             silence_ms = pts_ms - last_speech_pts_ms
             speech_frame = vad_prob > runtime.vad_end_threshold
@@ -672,11 +695,16 @@ def create_app(
                 smart_turn_audio.extend(pcm16.astype("<i2", copy=False).tobytes())
                 del smart_turn_audio[:max(0, len(smart_turn_audio) - 2 * SMART_TURN_SAMPLES)]
             timeout_ms = 650.0
+            reason = "fixed"
+            completion_used = False
             if audio_mode == "local_device" and runtime.turn_strategy in ("adapter", "hybrid", "smart_turn"):
                 if runtime.asr.active_backend == "unloaded":
+                    completion_used = True
+                    reason = "adapter_fixture"
                     # Keep the unit-test adapter harness when no ASR model weights are loaded.
                     timeout_ms = 160 if completion_probability >= end_threshold else conservative_timeout_ms
                 elif runtime.turn_strategy == "smart_turn":
+                    reason = "smart_turn"
                     timeout_ms = conservative_timeout_ms
                     if sess.in_speech and not speech_frame and not push_to_talk and silence_ms >= normal_timeout_ms:
                         if smart_turn_probability is None and runtime.smart_turn is not None:
@@ -690,13 +718,40 @@ def create_app(
                         if smart_turn_probability is not None and smart_turn_probability > 0.5:
                             timeout_ms = normal_timeout_ms
                 elif not last_partial or _looks_incomplete(last_partial):
+                    reason = "incomplete" if last_partial else "no_partial"
                     timeout_ms = conservative_timeout_ms
                 elif runtime.turn_strategy == "adapter" and completion_probability >= end_threshold:
+                    reason = "adapter"
+                    completion_used = True
                     timeout_ms = 160
                 else:
+                    reason = "after_barge" if barge_in_cancelled else "normal"
+                    completion_used = runtime.turn_strategy == "adapter"
                     # Playback is already off, so allow a pause before the user's correction or follow-up.
                     timeout_ms = max(normal_timeout_ms, 760) if barge_in_cancelled else normal_timeout_ms
-            if not sess.in_speech and vad_prob >= runtime.vad_start_threshold:
+            starting = not sess.in_speech and vad_prob >= runtime.vad_start_threshold
+            if starting:
+                utterance_id = uuid4().hex
+            frame_trace = utterance_id if starting or sess.in_speech else None
+            silent = sess.in_speech and not speech_frame
+            ending = silent and not push_to_talk and silence_ms + 1e-6 >= timeout_ms
+            if recording:
+                record_event("vad.frame", "vad", voice_session_id=session_id, frame_id=frame_counter,
+                             trace_id=frame_trace, pts_ms=pts_ms, audio_end_epoch_ms=daemon.capture_timestamp_ms(pts_ms),
+                             probability=float(vad_prob), playback=sess.assistant_speaking, rms_db=rms_db,
+                             voiced=bool(starting or speech_frame), queued_ms=queued_ms, dequeued_ms=dequeued_ms,
+                             vad_compute_ms=vad_ms, silence_ms=silence_ms if silent else 0)
+            if silent and (recording or ending):
+                endpoint_info = dict(strategy=runtime.turn_strategy, reason="ptt" if push_to_talk else reason,
+                                     timeoutMs=timeout_ms, silenceMs=silence_ms,
+                                     frameMs=daemon.capture_timestamp_ms(pts_ms), dequeuedMs=dequeued_ms,
+                                     queuedMs=queued_ms, vadMs=vad_ms, completionUsed=completion_used,
+                                     completion=float(completion_probability))
+                if recording:
+                    record_event("turn.decision", "turn", frame_id=frame_counter, trace_id=frame_trace,
+                                 pts_ms=pts_ms, decision="endpoint" if ending else "wait",
+                                 partial=last_partial, smart_turn=smart_turn_probability, **endpoint_info)
+            if starting:
                 sess.in_speech = True
                 sess.speech_start_pts_ms = pts_ms
                 last_speech_pts_ms = pts_ms
@@ -724,8 +779,8 @@ def create_app(
             elif sess.in_speech and speech_frame:
                 last_speech_pts_ms = pts_ms
                 smart_turn_probability = None
-            elif sess.in_speech and not push_to_talk and silence_ms + 1e-6 >= timeout_ms:
-                endpoint_ms = time.time_ns() / 1e6
+            elif ending:
+                endpoint_ms = trace_ms()
                 vad_event_kind = "end"
                 await send_json_event(
                     make_event(
@@ -743,11 +798,12 @@ def create_app(
                 await finish_utterance(endpoint_ms)
 
             if audio_mode == "local_device" and daemon.interruption_recording:
-                record_event("asr.input", "asr", voice_session_id=session_id, pts_ms=pts_ms,
+                record_event("asr.input", "asr", trace_id=frame_trace, frame_id=frame_counter, voice_session_id=session_id, pts_ms=pts_ms,
                              audio_end_epoch_ms=daemon.capture_timestamp_ms(pts_ms),
                              frames=len(pcm16), rate=16000, in_speech=sess.in_speech,
                              voiced=speech_frame and sess.in_speech)
             try:
+                asr_start = trace_ms()
                 asr_out = runtime.asr.process_chunk(
                     session_id, pcm16, is_speech=sess.in_speech, extract_features=True,
                     realtime=True, speech_frame=speech_frame and sess.in_speech,
@@ -759,6 +815,8 @@ def create_app(
                 raise
             if audio_mode == "local_device" and daemon.interruption_recording and asr_out.decoded:
                 record_event("asr.decode", "asr", voice_session_id=session_id, pts_ms=pts_ms,
+                             frame_id=frame_counter, trace_id=frame_trace, start_ms=asr_start, end_ms=trace_ms(),
+                             incomplete=_looks_incomplete(asr_out.partial_text),
                              audio_start_pts_ms=sess.speech_start_pts_ms,
                              text=asr_out.partial_text, compute_ms=asr_out.compute_time_ms)
             last_partial = asr_out.partial_text if sess.in_speech else ""
@@ -783,6 +841,11 @@ def create_app(
                     assistant_speaking=sess.assistant_speaking,
                 )
                 completion_probability = pred.p_completion
+                if recording:
+                    record_event("turn.prediction", "turn", frame_id=frame_counter, trace_id=frame_trace, pts_ms=pts_ms,
+                                 p_completion=float(pred.p_completion), p_floor_taking=float(pred.p_floor_taking),
+                                 p_non_floor_feedback=float(pred.p_non_floor_feedback),
+                                 feature_source=asr_out.feature_source, step_ms=float(pred.inference_time_ms))
                 await send_json_event(
                     make_event(
                         "turn.prediction",
@@ -849,7 +912,7 @@ def create_app(
 
             try:
                 if trace_id:
-                    trace_latency(trace_id, "tts_started", time.time_ns() / 1e6, segment=sentence_index,
+                    trace_latency(trace_id, "tts_started", trace_ms(), segment=sentence_index,
                                   tts=runtime.active_ids.get("tts"))
                 async for chunk in runtime.active_tts.synthesize_stream(
                     text,
@@ -860,7 +923,7 @@ def create_app(
                     if cancel_event.is_set():
                         return
                     if trace_id and first_chunk:
-                        trace_latency(trace_id, "tts_chunk", time.time_ns() / 1e6, segment=sentence_index)
+                        trace_latency(trace_id, "tts_chunk", trace_ms(), segment=sentence_index)
                         first_chunk = False
                     tts_seq += 1
                     meta_evt = make_event(
@@ -894,6 +957,8 @@ def create_app(
                             sentence_index=sentence_index,
                             trace_id=trace_id,
                         )
+                        if trace_id and chunk.chunk_index == 0:
+                            trace_latency(trace_id, "audio_queued", trace_ms(), segment=sentence_index)
                         sess = runtime.get_session(envelope.session_id)
                         sess.assistant_speaking = cursor.mode in ("playing", "ducked")
                         await send_json_event(meta_evt)
@@ -910,7 +975,7 @@ def create_app(
                         await send_tts_pair(meta_evt, frame_bytes)
             except Exception as exc:
                 if trace_id:
-                    trace_latency(trace_id, "error", time.time_ns() / 1e6, segment=sentence_index, code="tts_error")
+                    trace_latency(trace_id, "error", trace_ms(), segment=sentence_index, code="tts_error")
                 err_evt = make_event(
                     "error",
                     envelope.session_id,
@@ -939,10 +1004,10 @@ def create_app(
 
         async def local_mic_worker() -> None:
             while True:
-                pcm16, pts_ms, rms_db = await local_mic_queue.get()
+                pcm16, pts_ms, rms_db, queued_ms = await local_mic_queue.get()
                 try:
                     if local_controller == (ws_id, session_id):
-                        await ingest_mic_pcm(pcm16, pts_ms, rms_db)
+                        await ingest_mic_pcm(pcm16, pts_ms, rms_db, queued_ms)
                 finally:
                     local_mic_queue.task_done()
 
@@ -974,7 +1039,7 @@ def create_app(
                     except asyncio.QueueEmpty:
                         pass
                 try:
-                    local_mic_queue.put_nowait((pcm16, pts_ms, rms_db))
+                    local_mic_queue.put_nowait((pcm16, pts_ms, rms_db, trace_ms()))
                 except asyncio.QueueFull:
                     pass
 
@@ -1041,6 +1106,13 @@ def create_app(
                         continue
 
                     session_id = envelope.session_id
+                    if envelope.type == "latency.sync" and local_controller == (ws_id, session_id):
+                        started = envelope.payload.get("started")
+                        if isinstance(started, (float, int)) and 0 <= started < 1e13:
+                            await send_json_event(make_event("latency.sync", session_id, {
+                                "started": started, "server": trace_ms(),
+                            }), mirror_observers=False)
+                        continue
                     if envelope.type == "session.init":
                         new_role = str(envelope.payload.get("role", "controller"))
                         role = "observer" if new_role == "observer" else "controller"
@@ -1129,7 +1201,7 @@ def create_app(
                             await local_mic_queue.join()
                             sess = runtime.get_session(session_id)
                             if action == "ptt_up" and sess.in_speech:
-                                await finish_utterance(time.time_ns() / 1e6)
+                                await finish_utterance(trace_ms(), manual=True)
                             else:
                                 sess.in_speech = False
                                 runtime.asr.reset_state(session_id)
@@ -1173,7 +1245,7 @@ def create_app(
                             record_event("generation.cancel", "controller", generation_id=envelope.generation_id,
                                          reason=envelope.payload.get("reason"), remaining_mode=cur.mode)
                             if (latency_listeners or daemon.interruption_recording) and local_controller == (ws_id, session_id) and tag > 0:
-                                stopped_ms = time.time_ns() / 1e6
+                                stopped_ms = trace_ms()
                                 generation_id = envelope.generation_id or ""
                                 if is_partial_barge and partial_barge_stop is None:
                                     partial_barge_stop = (stopped_ms, generation_id)
@@ -1229,9 +1301,16 @@ def create_app(
                         stage = envelope.payload.get("stage")
                         if trace_id in trace_ids and stage in (
                             "asr_received", "submitted", "llm_text", "tool", "finished", "ignored", "cancelled", "error",
+                            "agent_start", "provider_request", "provider_headers", "first_text", "message_end", "tool_start",
                         ):
                             record_event("latency." + stage, "controller", trace_id=trace_id)
-                            trace_latency(trace_id, stage, envelope.timestamp_ms,
+                            detail = {key: value for key, value in envelope.payload.items()
+                                      if key in ("requestId", "toolId", "clockErrorMs", "status")
+                                      and isinstance(value, (int, float)) and 0 <= value < 1e9}
+                            model = envelope.payload.get("model")
+                            if stage == "provider_request" and isinstance(model, str) and re.fullmatch(r"[\w./:@-]{1,160}", model):
+                                detail["model"] = model
+                            trace_latency(trace_id, stage, pi_time(envelope), **detail,
                                           **({"code": "agent_error"} if stage == "error" else {}))
 
                     elif envelope.type == "tts.synthesize":
@@ -1240,11 +1319,12 @@ def create_app(
                         trace_id = envelope.payload.get("trace_id")
                         if trace_id in trace_ids and local_controller == (ws_id, session_id):
                             segment = envelope.payload.get("sentence_index", 0)
-                            trace_latency(trace_id, "tts_sent", envelope.timestamp_ms, segment=segment,
+                            trace_latency(trace_id, "tts_sent", pi_time(envelope), segment=segment,
+                                          chars=len(str(envelope.payload.get("text", ""))),
                                           introOnly=envelope.payload.get("intro_only") is True)
-                            trace_latency(trace_id, "tts_queued", time.time_ns() / 1e6, segment=segment)
+                            trace_latency(trace_id, "tts_queued", trace_ms(), segment=segment, depth=tts_queue.qsize())
                             if tts_queue.full():
-                                trace_latency(trace_id, "error", time.time_ns() / 1e6, segment=segment, code="tts_queue_full")
+                                trace_latency(trace_id, "error", trace_ms(), segment=segment, code="tts_queue_full")
                         else:
                             envelope.payload.pop("trace_id", None)
                         if not tts_queue.full():

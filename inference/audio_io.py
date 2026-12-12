@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from inference.interruption_recording import InterruptionRecording
 
 logger = logging.getLogger(__name__)
+_EPOCH_OFFSET = time.time() - time.perf_counter()
+
+
+def trace_ms() -> float:
+    """Monotonic session clock in epoch milliseconds, including device estimates."""
+    return (time.perf_counter() + _EPOCH_OFFSET) * 1000
 
 
 @dataclass(slots=True)
@@ -200,7 +206,7 @@ class LocalAudioDaemon:
         self._last_spk_rms_db: float = -90.0
         self._last_mic_rms_db: float = -90.0
         self._capture_t0: float = time.perf_counter()
-        self._capture_epoch_ms = time.time_ns() / 1e6
+        self._capture_epoch_ms = trace_ms()
         self._trace_onsets: deque[tuple[str, int, float]] = deque(maxlen=256)
         self._last_trace_onset: tuple[str, int] | None = None
 
@@ -289,7 +295,7 @@ class LocalAudioDaemon:
         self.stop_capture()
         self._on_frame = on_frame
         self._capture_t0 = time.perf_counter()
-        self._capture_epoch_ms = time.time_ns() / 1e6
+        self._capture_epoch_ms = trace_ms()
         self._capture_active = True
 
         if self.headless:
@@ -311,7 +317,7 @@ class LocalAudioDaemon:
                     recording = self.interruption_recording
                     if recording:
                         adc_delay = max(0.0, _time_info.currentTime - _time_info.inputBufferAdcTime) if _time_info else 0.0
-                        mono_at = time.monotonic() - adc_delay
+                        mono_at = time.perf_counter() - adc_delay
                         recording.audio("mic", mono, capture_sr, mono_at, str(_status or ""))
                     if resampler is not None:
                         mono = resampler.process(mono)
@@ -430,10 +436,10 @@ class LocalAudioDaemon:
                                 frames,
                                 spans,
                                 output_underflow=bool(status.output_underflow),
-                                output_start_ms=time.time_ns() / 1e6 + dac_delay * 1000,
+                                output_start_ms=trace_ms() + dac_delay * 1000,
                             )
                             if recording:
-                                submitted_at = time.monotonic() + dac_delay
+                                submitted_at = time.perf_counter() + dac_delay
                                 recording.audio("output", buf, rate, submitted_at, str(status))
                                 for span in spans or ():
                                     recording.push("event", dict(type="playback.submitted", component="audio",

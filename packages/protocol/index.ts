@@ -38,6 +38,7 @@ export type ProtocolEventType =
   | "vad.state"
   | "asr.partial"
   | "asr.final"
+  | "latency.sync"
   | "latency.mark"
   | "turn.prediction"
   | "turn.commit"
@@ -118,9 +119,17 @@ export interface EventPayloadMap {
     model_id?: string;
     trace_id?: string;
   };
+  "latency.sync": { started: number; server?: number };
   "latency.mark": {
+    at_ms?: number;
+    clockErrorMs?: number;
+    requestId?: number;
+    model?: string;
+    toolId?: number;
+    status?: number;
     trace_id: string;
-    stage: "asr_received" | "submitted" | "llm_text" | "tool" | "finished" | "ignored" | "cancelled" | "error";
+    stage: "agent_start" | "provider_request" | "provider_headers" | "first_text" | "message_end" | "tool_start"
+      | "asr_received" | "submitted" | "llm_text" | "tool" | "finished" | "ignored" | "cancelled" | "error";
   };
   "turn.prediction": {
     p_completion: number;
@@ -179,6 +188,7 @@ export interface EventPayloadMap {
     speaker_profile: string;
     trace_id?: string;
     intro_only?: boolean;
+    at_ms?: number;
   };
   "tts.chunk": {
     sentence_index: number;

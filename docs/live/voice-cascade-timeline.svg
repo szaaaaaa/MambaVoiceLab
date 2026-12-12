@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1104" viewBox="0 0 2000 1104" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">级联式语音对话时序图</title>
+  <desc id="desc">麦克风持续采集。用户说话时，VAD、流式语音识别与轮次预测并行运行。用户说完后系统等待判停，完成转写，由 Pi 请求远端模型，收到首个文本片段后边接收边处理，逐段分句、合成和播放。接话延迟从用户说完算到首次听到，完整回答延迟从用户说完算到回答播完。各段时长仅作示意。</desc>
+  <defs>
+    <style>
+      text {font-family:"Noto Sans SC","Microsoft YaHei","PingFang SC",sans-serif;fill:#152b40;font-size:21px}
+      .heading {font-size:38px;font-weight:700}
+      .note {font-size:18px;fill:#53677c}
+      .lane {font-size:22px;font-weight:600}
+      .event {font-size:20px;font-weight:600}
+      .small {font-size:18px;fill:#52677b}
+      .mid {text-anchor:middle}
+      .bar text {font-size:20px;font-weight:500;text-anchor:middle}
+      .input text {fill:#095f59}
+      .understand text {fill:#1a4e94}
+      .answer text {fill:#5236a2}
+      .solid text {fill:white;font-weight:600}
+    </style>
+    <marker id="down" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#826cc5"/>
+    </marker>
+  </defs>
+  <rect width="2000" height="1104" fill="#fff"/>
+  <text x="48" y="65" class="heading">级联式语音对话时序图</text>
+  <text x="1948" y="60" text-anchor="end" class="note">单轮对话 · 各阶段时长仅作示意</text>
+  <path d="M48 91H1952" stroke="#c7d4e0"/>
+
+  <g id="lanes">
+    <rect x="32" y="166" width="1936" height="680" rx="10" fill="#f8fafc"/>
+    <path d="M32 234H1968M32 370H1968M32 506H1968M32 642H1968M32 778H1968" stroke="#fff" stroke-width="68" transform="translate(0 34)"/>
+    <path d="M208 166V846M48 302H1952M48 506H1952" stroke="#d7e1eb"/>
+    <path d="M48 181V287" stroke="#148478" stroke-width="5" stroke-linecap="round"/>
+    <path d="M48 317V491" stroke="#326cc4" stroke-width="5" stroke-linecap="round"/>
+    <path d="M48 521V831" stroke="#7456c4" stroke-width="5" stroke-linecap="round"/>
+    <text x="72" y="208" class="lane">麦克风</text>
+    <text x="72" y="276" class="lane">用户语音</text>
+    <text x="72" y="344" class="lane">VAD</text>
+    <text x="72" y="412" class="lane">ASR</text>
+    <text x="72" y="480" class="lane">轮次判断</text>
+    <text x="72" y="548" class="lane">Pi 本地</text>
+    <text x="72" y="616" class="lane">远端 LLM</text>
+    <text x="72" y="684" class="lane">分句</text>
+    <text x="72" y="752" class="lane">TTS</text>
+    <text x="72" y="820" class="lane">播放</text>
+  </g>
+
+  <g id="timeline">
+    <text x="72" y="140" class="note">时间</text>
+    <path d="M232 154H1946" stroke="#8093a7" stroke-width="2"/>
+    <path d="M1956 154 1940 147V161Z" fill="#8093a7"/>
+    <g class="mid">
+      <text x="264" y="135" class="event">开始录音</text>
+      <text x="684" y="135" class="event" style="fill:#a24c08">用户说完</text>
+      <text x="836" y="135" class="small">确认判停</text>
+      <text x="948" y="135" class="small">转写完成</text>
+      <text x="1076" y="135" class="event" style="fill:#026c87">发出请求</text>
+      <text x="1308" y="135" class="event" style="fill:#026c87">收到首段文本</text>
+      <text x="1720" y="135" class="event" style="fill:#026c87">收完全文</text>
+      <text x="1572" y="135" class="event" style="fill:#5636aa">首次听到</text>
+      <text x="1872" y="135" class="event" style="fill:#5636aa">回答播完</text>
+    </g>
+    <path d="M264 154V200M836 154V494M948 154V562" stroke="#8fa4bb" stroke-width="1.7" stroke-dasharray="5 5"/>
+    <path d="M1076 154V900M1308 154V629M1720 154V900" stroke="#2995aa" stroke-width="1.8" stroke-dasharray="5 6"/>
+    <g fill="#087e95"><circle cx="1076" cy="154" r="6"/><circle cx="1308" cy="154" r="6"/><circle cx="1720" cy="154" r="6"/></g>
+    <path d="M684 154V1044" stroke="#bf691a" stroke-width="2" stroke-dasharray="6 6"/>
+    <path d="M1572 154V972M1872 154V1044" stroke="#8065c9" stroke-width="2" stroke-dasharray="6 6"/>
+    <g stroke="#fff" stroke-width="2">
+      <circle cx="264" cy="154" r="6" fill="#148478"/>
+      <circle cx="684" cy="154" r="7" fill="#bf691a"/>
+      <circle cx="836" cy="154" r="6" fill="#5378a8"/>
+      <circle cx="948" cy="154" r="6" fill="#5378a8"/>
+      <circle cx="1572" cy="154" r="7" fill="#6948ba"/>
+      <circle cx="1872" cy="154" r="7" fill="#6948ba"/>
+    </g>
+  </g>
+
+  <g id="capture" class="bar input">
+    <rect x="264" y="184" width="1672" height="32" rx="5" fill="#d4f1eb"/>
+    <text x="469" y="207">持续采集</text>
+    <path d="M1904 194l6 6-6 6m12-12 6 6-6 6" stroke="#218578" stroke-width="2.5" fill="none"/>
+    <g class="solid">
+      <rect x="344" y="247" width="340" height="42" rx="6" fill="#0d8074"/>
+      <text x="514" y="275">用户说话</text>
+    </g>
+  </g>
+
+  <g id="recognition" class="bar understand">
+    <rect x="344" y="315" width="340" height="42" rx="6" fill="#dceaff"/>
+    <text x="514" y="343">语音活动检测</text>
+    <rect x="684" y="315" width="152" height="42" rx="6" fill="#ffebce"/>
+    <text x="760" y="343" style="fill:#914508">静音检测</text>
+    <rect x="344" y="383" width="492" height="42" rx="6" fill="#dceaff"/>
+    <text x="514" y="411">流式识别</text>
+    <g class="solid">
+      <rect x="836" y="383" width="112" height="42" rx="6" fill="#3268b9"/>
+      <text x="892" y="411">收尾</text>
+    </g>
+    <rect x="344" y="451" width="340" height="42" rx="6" fill="#dceaff"/>
+    <text x="514" y="479">实时轮次预测</text>
+    <rect x="684" y="451" width="152" height="42" rx="6" fill="#ffdfb0"/>
+    <text x="760" y="479" style="fill:#884007;font-weight:600">等待判停</text>
+    <path d="M684 315V493" stroke="#bf691a" stroke-width="2" stroke-dasharray="6 6"/>
+    <path d="M836 383V425" stroke="#3268b9" stroke-width="2"/>
+  </g>
+
+  <g id="reply" class="bar answer">
+    <rect x="948" y="519" width="128" height="42" rx="6" fill="#d2edf3"/>
+    <text x="1012" y="547" style="fill:#00576b">准备请求</text>
+    <rect x="1076" y="587" width="232" height="42" rx="6" fill="#087e95"/>
+    <text x="1192" y="615" style="fill:white">等待首个文本片段</text>
+    <rect x="1308" y="587" width="412" height="42" rx="6" fill="#d2edf3"/>
+    <text x="1514" y="615" style="fill:#00576b">流式接收后续文本</text>
+  </g>
+  <g class="bar answer" transform="translate(360 68)">
+    <g fill="#eee9ff" stroke="#bdaee9">
+      <rect x="970" y="587" width="110" height="42" rx="6"/>
+      <rect x="1110" y="587" width="110" height="42" rx="6"/>
+      <rect x="1250" y="587" width="110" height="42" rx="6"/>
+    </g>
+    <text x="1025" y="615">第 1 段</text>
+    <text x="1165" y="615">第 2 段</text>
+    <text x="1305" y="615">第 3 段</text>
+    <g fill="none" stroke="#826cc5" stroke-width="2" marker-end="url(#down)">
+      <path d="M1080 608H1096V651"/>
+      <path d="M1220 608H1236V651"/>
+      <path d="M1360 608H1376V651"/>
+      <path d="M1176 697V706H1228V721"/>
+      <path d="M1316 697V721"/>
+      <path d="M1456 697V721"/>
+    </g>
+    <g fill="#d7c9ff">
+      <rect x="1080" y="655" width="110" height="42" rx="6"/>
+      <rect x="1220" y="655" width="110" height="42" rx="6"/>
+      <rect x="1360" y="655" width="110" height="42" rx="6"/>
+    </g>
+    <text x="1135" y="683">合成 1</text>
+    <text x="1275" y="683">合成 2</text>
+    <text x="1415" y="683">合成 3</text>
+    <g class="solid">
+      <rect x="1212" y="723" width="300" height="42" rx="6" fill="#6848b9"/>
+      <text x="1362" y="751">连续播放</text>
+    </g>
+  </g>
+
+  <g id="durations" transform="translate(0 140)">
+    <text x="48" y="768" class="lane">远端响应耗时</text>
+    <text x="248" y="767" class="note">发出请求 → 收完全文</text>
+    <path d="M1076 760H1720M1076 745V775M1720 745V775" stroke="#087e95" stroke-width="3"/>
+    <path d="M1076 760l14-7v14ZM1720 760l-14-7v14Z" fill="#087e95"/>
+    <path d="M48 716H1952" stroke="#d7e1eb"/>
+    <text x="48" y="840" class="lane">接话延迟</text>
+    <text x="48" y="912" class="lane">完整回答延迟</text>
+    <text x="248" y="839" class="note">用户说完 → 首次听到</text>
+    <text x="248" y="911" class="note">用户说完 → 回答播完</text>
+    <path d="M684 832H1572M684 904H1872" fill="none" stroke="#263e56" stroke-width="3"/>
+    <path d="M684 832l14-7v14ZM1572 832l-14-7v14ZM684 904l14-7v14ZM1872 904l-14-7v14Z" fill="#263e56"/>
+    <path d="M684 817V847M684 889V919" stroke="#bf691a" stroke-width="3"/>
+    <path d="M1572 817V847M1872 889V919" stroke="#6948ba" stroke-width="3"/>
+  </g>
+</svg>

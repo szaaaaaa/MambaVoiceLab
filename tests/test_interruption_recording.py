@@ -97,7 +97,7 @@ def test_recording_preserves_gaps_and_queue_overflow(monkeypatch, tmp_path):
         original(item)
 
     monkeypatch.setattr(recording.pending, "put_nowait", put)
-    first = time.monotonic()
+    first = time.perf_counter()
     for offset in (0, 0.2):
         recording.audio("mic", np.ones(320, dtype=np.float32), 16000, first + offset)
     recording.audio("processed", np.ones(320, dtype=np.int16), 16000, first)

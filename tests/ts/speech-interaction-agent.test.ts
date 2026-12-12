@@ -62,6 +62,18 @@ describe("VAD and speakable TTS text sanitizer / sentence buffer", () => {
 });
 
 describe("hybrid turn manager, full-duplex interruption, and speculative isolation", () => {
+  it("holds incomplete requests up to the conservative timeout without delaying the completed request", () => {
+    const tm = new HybridTurnManager({ strategy: "hybrid" });
+    const decide = (transcript: string, silenceDurationMs = 600) => tm.evaluate({
+      transcript, vadInSpeech: false, speechDurationMs: 900, assistantSpeaking: false, silenceDurationMs,
+    }).event;
+    for (const prefix of ["我想问一下", "请问", "比如说", "时间改成", "麻烦帮我"]) {
+      expect(decide(prefix)).toBe("HOLD");
+      expect(decide(prefix, 1100)).toBe("EOT");
+    }
+    expect(decide("请问时间改成几点了？")).toBe("EOT");
+  });
+
   it("classifies EOT, HOLD, Backchannel, Interruption, and Noise accurately", () => {
     const tm = new HybridTurnManager({ strategy: "hybrid" });
 

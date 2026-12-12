@@ -103,7 +103,9 @@ const EN_INTERRUPT_PREFIX = /^(?:wait|stop|hold on|hang on|actually|never mind|c
 const ZH_INTERRUPT_PREFIX = /^(?:别说了|先别说|闭嘴|等等|等一下|改一下|换个|取消)/u;
 const ZH_YIELD = /^(?:[嗯啊哦哼对]|好的?|明白了?|就是这样)*(?:你?(?:继续[说讲]?|接着[说讲])|你[说讲])?(?:我(?:在听|听着))?$/u;
 // Keep the hesitation vocabulary in sync with inference/server.py.
-const ZH_HOLD_SUFFIXES = ["那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃"];
+const ZH_HOLD_SUFFIXES = ["那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃",
+  "比如说", "例如", "改成", "改为", "请帮我", "麻烦帮我"];
+const ZH_REQUEST_PREFIX = new Set(["请问", "我想问一下", "我想知道", "能不能帮我"]);
 
 const HOLD_TRAILING_WORDS = new Set([
   "um",
@@ -138,7 +140,8 @@ function looksIncompleteHold(transcript: string): boolean {
   if (/(\.\.\.|…|[,，、\-—])$/.test(trimmed)) return true;
   const norm = normalizeText(trimmed);
   const last = norm.split(" ").at(-1);
-  return ZH_HOLD_SUFFIXES.some((suffix) => norm.endsWith(suffix)) || (last !== undefined && HOLD_TRAILING_WORDS.has(last));
+  return ZH_REQUEST_PREFIX.has(norm) || ZH_HOLD_SUFFIXES.some((suffix) => norm.endsWith(suffix))
+    || (last !== undefined && HOLD_TRAILING_WORDS.has(last));
 }
 
 export function isPureStopCommand(transcript: string): boolean {

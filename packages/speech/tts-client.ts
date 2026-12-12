@@ -14,7 +14,11 @@ export interface SentenceBufferConfig {
   firstClauseMinChars?: number;
   sentenceMinChars?: number;
   maxBufferChars?: number;
+  skipWaitPreamble?: boolean;
 }
+
+// Keep standalone acknowledgements, questions and specific actions.
+const WAIT_PREAMBLE = /^\s*(?:我(?:来)?(?:看看|看一下)(?:这个问题)?|请稍等(?:一下)?|稍等一下|让我看一下|let me (?:check|take a look))[。.!！]\s*/iu;
 
 /** Strips non-speakable artifacts from LLM output while keeping natural prose intact. */
 export function sanitizeForSpeech(input: string): string {
@@ -47,7 +51,7 @@ export class SentenceBuffer {
   private sentenceIndex = 0;
   private emittedChars = 0;
 
-  constructor(config: SentenceBufferConfig = {}) {
+  constructor(private readonly config: SentenceBufferConfig = {}) {
     this.firstClauseMinChars = config.firstClauseMinChars ?? 12;
     this.sentenceMinChars = config.sentenceMinChars ?? 24;
     this.maxBufferChars = config.maxBufferChars ?? 220;
@@ -148,6 +152,15 @@ export class SentenceBuffer {
 
   private extractReadySegments(flushAll: boolean): SentenceSegment[] {
     const out: SentenceSegment[] = [];
+
+    if (this.config.skipWaitPreamble && this.sentenceIndex === 0) {
+      const lead = WAIT_PREAMBLE.exec(this.speakablePending);
+      if (lead) {
+        const rest = this.speakablePending.slice(lead[0].length);
+        if (/[\p{L}\p{N}]/u.test(rest)) this.speakablePending = rest;
+        else if (!flushAll) return out;
+      }
+    }
 
     while (this.speakablePending.trim().length > 0) {
       const isFirst = this.sentenceIndex === 0;

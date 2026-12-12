@@ -3,12 +3,21 @@ import { computePercentiles } from "@voice-agent/metrics";
 const stages = [
   "speech_end", "endpoint", "asr_final", "asr_received", "submitted", "llm_text", "tool",
   "tts_sent", "tts_queued", "tts_started", "tts_chunk", "audio_out", "finished", "ignored", "cancelled", "error",
-  "barge_start", "barge_stop",
+  "barge_start", "barge_stop", "agent_start", "provider_request", "provider_headers",
+  "first_text", "message_end", "tool_start", "audio_queued",
 ] as const;
 
 type Stage = (typeof stages)[number];
 
-export interface LatencyMark {
+const numericFields = ["requestId", "status", "toolId", "clockErrorMs", "timeoutMs", "silenceMs", "frameMs",
+  "queuedMs", "dequeuedMs", "vadMs", "completion", "finalizeMs", "depth", "chars"] as const;
+
+export interface LatencyMark extends Partial<Record<typeof numericFields[number], number>> {
+  model?: string;
+  reason?: string;
+  strategy?: string;
+  completionUsed?: boolean;
+  reused?: boolean;
   traceId: string;
   stage: Stage;
   atMs: number;
@@ -54,6 +63,12 @@ export function parseLatencyMark(value: unknown): LatencyMark | undefined {
     traceId: v.traceId,
     stage: v.stage as Stage,
     atMs: v.atMs,
+    ...Object.fromEntries(numericFields.filter((k) => Number.isFinite(v[k])).map((k) => [k, v[k]])),
+    ...(typeof v.model === "string" ? { model: v.model } : {}),
+    ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
+    ...(typeof v.strategy === "string" ? { strategy: v.strategy } : {}),
+    ...(typeof v.completionUsed === "boolean" ? { completionUsed: v.completionUsed } : {}),
+    ...(typeof v.reused === "boolean" ? { reused: v.reused } : {}),
     ...(typeof v.segment === "number" && Number.isSafeInteger(v.segment) && v.segment >= 0
       ? { segment: v.segment } : {}),
     ...(typeof v.sessionId === "string" ? { sessionId: v.sessionId } : {}),
@@ -96,14 +111,64 @@ export function latencyRows(marks: LatencyMark[]) {
     const sent = focus === undefined ? undefined : at("tts_sent", focus);
     const synthesis = focus === undefined ? undefined : at("tts_started", focus);
     const chunk = focus === undefined ? undefined : at("tts_chunk", focus);
+    const decision = events.find(e => e.stage === "endpoint");
+    const asr = events.find(e => e.stage === "asr_final");
+    const requests = events.filter(e => e.stage === "provider_request").map(req => {
+      const time = (stage: Stage) => events.find(e => e.stage === stage && e.requestId === req.requestId)?.atMs;
+      return { id: req.requestId, model: req.model, start: req.atMs, headers: time("provider_headers"), first: time("first_text"),
+        end: time("message_end") };
+    });
+    const tools = events.filter(e => e.stage === "tool_start").map(e => ({
+      id: e.toolId, ms: interval(e.atMs, events.find(t => t.stage === "tool" && t.toolId === e.toolId)?.atMs),
+    }));
+    const path: { label: string; ms: number }[] = [];
+    let cursor = start;
+    let invalid = false;
+    function step(label: string, end?: number) {
+      if (end === undefined || cursor === undefined) { invalid = true; return; }
+      if (end < cursor - 1) invalid = true;
+      path.push({ label, ms: Math.max(0, end - cursor) });
+      cursor = Math.max(end, cursor);
+    }
+    if (decision?.frameMs !== undefined && decision.timeoutMs !== undefined && start !== undefined) {
+      step("策略静音", start + decision.timeoutMs);
+      step("超出阈值", decision.frameMs);
+      if (decision.queuedMs !== undefined) {
+        step("输入调度", decision.queuedMs);
+        step("输入排队", decision.dequeuedMs);
+      }
+      step("判停处理", endpoint);
+    } else step("判停合计", endpoint);
+    if (asr?.finalizeMs !== undefined) step("判停后调度", asr.finalizeMs);
+    step("ASR 收尾", final);
+    if (at("asr_received") !== undefined) step("ASR 传输", at("asr_received"));
+    step("插件提交", commit);
+    const req = requests[0];
+    if (req && requests.length === 1 && req.first !== undefined && !tools.length && at("tool") === undefined) {
+      if (at("agent_start") !== undefined) step("Pi 调度", at("agent_start"));
+      step("请求准备", req.start);
+      step("模型首文本等待", req.first);
+      step("文本清洗", text);
+    } else step("Pi 至可播文本合计", text);
+    step("等待正文分段", sent);
+    const queued = at("tts_queued", focus);
+    if (queued !== undefined) step("TTS 传输", queued);
+    step(queued === undefined ? "合成排队合计" : "合成排队", synthesis);
+    step("合成首块", chunk);
+    const audioQueued = at("audio_queued", focus);
+    if (audioQueued !== undefined && content && audioQueued <= content.atMs) step("音频入队", audioQueued);
+    step("等待播放", content?.atMs);
     const failure = events.find((e) => e.stage === "error")?.code;
     const bargeStart = at("barge_start");
     const bargeStop = events.find((e) => e.stage === "barge_stop");
     return {
-      id,
+      id, decision, requests, tools, path: invalid ? [] : path,
+      reused: asr?.reused, clockError: events.find(e => e.clockErrorMs !== undefined)?.clockErrorMs,
+      depth: events.find(e => e.stage === "tts_queued" && e.segment === focus)?.depth,
+      chars: events.find(e => e.stage === "tts_sent" && e.segment === focus)?.chars,
       asr: events.find((e) => e.asr)?.asr,
       tts: events.find((e) => e.stage === "tts_started" && e.segment === focus)?.tts,
-      usedTool: at("tool") !== undefined,
+      usedTool: tools.length > 0 || at("tool") !== undefined,
       piTraceVersion: events.find((e) => e.stage === "speech_end")?.piTraceVersion,
       piReceived: at("asr_received") !== undefined,
       submitted: commit !== undefined,
@@ -127,6 +192,25 @@ export function latencyRows(marks: LatencyMark[]) {
       ],
     };
   });
+}
+
+export type TurnRow = ReturnType<typeof latencyRows>[number];
+
+export function bottlenecks(rows: TurnRow[], slowOnly: boolean) {
+  const valid = rows.filter(r => r.path.length && !r.failure && !r.cancelled && !r.ignored)
+    .sort((a, b) => b.phases[9]! - a.phases[9]!);
+  const selected = slowOnly ? valid.slice(0, Math.ceil(valid.length * .05)) : valid;
+  const byStage = new Map<string, number[]>();
+  let total = 0;
+  for (const row of selected) for (const { label, ms } of row.path) {
+    if (!byStage.has(label)) byStage.set(label, []);
+    byStage.get(label)!.push(ms);
+    total += ms;
+  }
+  const stages = Array.from(byStage, ([label, values]) => ({
+    label, ...computePercentiles(values), share: total ? values.reduce((s, n) => s + n, 0) / total : 0,
+  })).sort((a, b) => b.share - a.share);
+  return { complete: valid.length, count: selected.length, stages };
 }
 
 export function latencySummaries(rows: ReturnType<typeof latencyRows>) {

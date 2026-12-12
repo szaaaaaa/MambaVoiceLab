@@ -78,6 +78,17 @@ export function createPiVoiceExtension(options: PiVoiceControllerOptions = {}) {
     });
 
     pi.on("before_agent_start", (event, ctx) => controller.onBeforeAgentStart(event, ctx));
+    pi.on("message_start", ({ message }) => {
+      if (message.role !== "user") return;
+      const text = typeof message.content === "string" ? message.content : message.content?.find(c => c.type === "text")?.text;
+      if (text) controller.onUserMessageStart(text);
+    });
+    pi.on("before_provider_request", () => controller.onProviderRequest());
+    pi.on("after_provider_response", (event) => controller.onProviderHeaders(event.status));
+    pi.on("message_end", (event) => {
+      if (event.message.role === "assistant") controller.onAssistantEnd();
+    });
+    pi.on("tool_execution_start", (event) => controller.onToolStart(event.toolCallId));
     pi.on("message_update", (event, ctx) => controller.onMessageUpdate(event, ctx));
     pi.on("tool_call", (event, ctx) => controller.onToolCall(event, ctx));
     pi.on("tool_execution_end", (event) => controller.onToolExecutionEnd(event));

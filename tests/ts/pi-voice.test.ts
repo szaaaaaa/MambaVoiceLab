@@ -139,6 +139,120 @@ function createMockPiHost() {
 }
 
 describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
+  it("preempts a spoken correction before first text and waits for async abort settlement", async () => {
+    const host = createMockPiHost();
+    const transport = new FakeVoiceTransport();
+    const ctrl = createPiVoiceExtension({ transport, sessionId: "preempt", autoSpawnBackend: false })(host.api);
+    await ctrl.enable(host.ctx);
+    host.abortMock.mockImplementation(() => {}); // Pi abort returns before agent_settled.
+    const say = (text: string, trace_id: string) => transport.emitIncoming("asr.final", "preempt", {
+      text, trace_id, audio_start_pts_ms: 0, audio_end_pts_ms: 800, compute_ms: 1,
+    });
+    const emit = (name: string, e = {}) => host.handlers.get(name)!(e, host.ctx);
+    say("帮我查周一的车票", "one");
+    host.setIdle(false);
+    emit("before_agent_start", {prompt:"帮我查周一的车票"});
+    emit("before_provider_request");
+    say("嗯", "ack");
+    expect(host.abortMock).not.toHaveBeenCalled();
+    say("不对，改成周二", "two");
+    emit("message_update", {assistantMessageEvent: {type:"text_delta", delta:"这是旧的回答。"}});
+    const countBeforeSettle = host.sentUserMessages.length;
+    const stale = transport.sent.filter(e => e.type === "tts.synthesize").length;
+    host.setIdle(true);
+    emit("agent_settled", {aborted:true});
+    emit("before_agent_start", {prompt:"不对，改成周二"});
+    emit("before_provider_request");
+    emit("message_update", {assistantMessageEvent:{type:"text_delta",delta:"这是更正后给出的答案。"}});
+    const marks = transport.sent.filter(e => e.type === "latency.mark").map(e => e.payload as EventPayloadMap["latency.mark"]);
+    if (process.env.VOICE_AGENT_REPLAY_REPORT) console.log("CORRECTION", JSON.stringify({
+      aborts:host.abortMock.mock.calls.length, countBeforeSettle, stale, messages:host.sentUserMessages.length,
+      requests:marks.filter(m => m.stage === "provider_request").map(m=>m.trace_id),
+    }));
+    expect(host.abortMock).toHaveBeenCalledTimes(1);
+    expect(countBeforeSettle).toBe(1);
+    expect(stale).toBe(0);
+    expect(host.sentUserMessages.map(m=>m.content)).toEqual(["帮我查周一的车票", "不对，改成周二"]);
+    expect(marks.filter(m => m.stage === "provider_request").map(m=>m.trace_id)).toEqual(["one","two"]);
+    expect(marks.find(m=>m.stage==="cancelled")?.trace_id).toBe("one");
+    expect(marks.find(m=>m.stage==="llm_text")?.trace_id).toBe("two");
+    ctrl.shutdown();
+  });
+
+  it.each(["follow-up", "tool", "keyboard", "pending"])("keeps %s work queued and the old trace intact until Pi consumes the steer", async (caseName) => {
+    const host = createMockPiHost();
+    const transport = new FakeVoiceTransport();
+    const ctrl = createPiVoiceExtension({ transport, sessionId: "keep", autoSpawnBackend: false })(host.api);
+    await ctrl.enable(host.ctx);
+    host.ctx.hasPendingMessages = () => caseName === "pending";
+    const emit = (name: string, event = {}) => host.handlers.get(name)!(event, host.ctx);
+    const say = (text: string, trace_id: string) => transport.emitIncoming("asr.final", "keep", {
+      text, trace_id, audio_start_pts_ms: 0, audio_end_pts_ms: 900, compute_ms: 1,
+    });
+    if (caseName !== "keyboard") say("查车票", "first");
+    host.setIdle(false);
+    emit("before_agent_start", {prompt:"查车票"});
+    emit("before_provider_request");
+    if (caseName === "tool") emit("tool_execution_start", {toolCallId:"lookup"});
+    const next = caseName === "follow-up" ? "再看看天气" : "改成星期二";
+    say(next, "second");
+    expect(host.abortMock).not.toHaveBeenCalled();
+    expect(host.sentUserMessages.at(-1)).toEqual({ content:next, options:{deliverAs:"steer"} });
+    const answer = () => emit("message_update", {assistantMessageEvent:{ type:"text_delta", delta:"这是查询的结果。" }});
+    answer();
+    emit("message_start", {message:{role:"user",content:[{type:"text",text:next}]}});
+    emit("before_provider_request");
+    answer();
+    const traces = transport.sent.filter(e => e.type === "tts.synthesize")
+      .map(e => (e.payload as EventPayloadMap["tts.synthesize"]).trace_id);
+    expect(traces).toEqual([caseName === "keyboard" ? undefined : "first", "second"]);
+    ctrl.shutdown();
+  });
+
+  it("holds untraced rapid corrections through settlement and drops pending work on shutdown", async () => {
+    const host = createMockPiHost();
+    const transport = new FakeVoiceTransport();
+    const ctrl = createPiVoiceExtension({ transport, sessionId:"rapid", autoSpawnBackend:false })(host.api);
+    await ctrl.enable(host.ctx);
+    host.abortMock.mockImplementation(() => {});
+    const say = (text: string) => transport.emitIncoming("asr.final", "rapid", {
+      text, audio_start_pts_ms:0, audio_end_pts_ms:950, compute_ms:1,
+    });
+    say("周二");
+    host.setIdle(false);
+    ctrl.onBeforeAgentStart({type:"before_agent_start",prompt:"周二",systemPrompt:""},host.ctx);
+    ctrl.onProviderRequest();
+    say("改成周三");
+    say("再查周五");
+    expect(host.abortMock).toHaveBeenCalledTimes(1);
+    expect(host.sentUserMessages).toHaveLength(1);
+    host.setIdle(true);
+    ctrl.onAgentSettled({type:"agent_settled",aborted:true},host.ctx);
+    expect(host.sentUserMessages.map(m=>m.content)).toEqual(["周二","改成周三"]);
+    ctrl.disable();
+    ctrl.onAgentSettled({type:"agent_settled",aborted:false},host.ctx);
+    expect(host.sentUserMessages).toHaveLength(2);
+    ctrl.shutdown();
+  });
+
+  it("skips a generic wait phrase only when the reply supplies actual content", async () => {
+    const host = createMockPiHost();
+    const transport = new FakeVoiceTransport();
+    const ctrl = createPiVoiceExtension({ transport, autoSpawnBackend: false })(host.api);
+    await ctrl.enable(host.ctx);
+    for (const reply of [["我来看看", "这个问题。", "结果已经出来了。"], ["我来看看这个问题。"], ["我来看看报错。"]]) {
+      ctrl.onBeforeAgentStart({ type:"before_agent_start", systemPrompt:"" }, host.ctx);
+      for (const delta of reply) ctrl.onMessageUpdate({
+        type:"message_update", message:{}, assistantMessageEvent:{type:"text_delta", delta},
+      }, host.ctx);
+      ctrl.onTurnEnd({type:"turn_end", turnIndex:0, message:{}, outcome:"completed"}, host.ctx);
+    }
+    const tts = transport.sent.filter(e=>e.type==="tts.synthesize").map(e=>e.payload as EventPayloadMap["tts.synthesize"]);
+    expect(tts.map(t=>t.text)).toEqual(["结果已经出来了。","我来看看这个问题。","我来看看报错。"]);
+    expect(tts[0]).toMatchObject({sentence_index:0,char_start:0,char_end:"结果已经出来了。".length});
+    ctrl.shutdown();
+  });
+
   it("has zero side effects at registration time and activates lazily via /voice on", async () => {
     const transport = new FakeVoiceTransport();
     const host = createMockPiHost();
@@ -176,6 +290,36 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     expect(transport.isConnected()).toBe(false);
   });
 
+  it("correlates provider calls and tool times without exporting the prompt or headers", async () => {
+    const transport = new FakeVoiceTransport();
+    const host = createMockPiHost();
+    const ctrl = createPiVoiceExtension({ transport, autoSpawnBackend: false })(host.api);
+    await ctrl.enable(host.ctx);
+    const session = String(ctrl.getStateSummary().sessionId);
+    transport.emitIncoming("latency.sync", session, { started: performance.now(), server: Date.now() });
+    transport.emitIncoming("asr.final", session, {
+      text: "private", audio_start_pts_ms: 0, audio_end_pts_ms: 500, compute_ms: 1, trace_id: "one",
+    });
+    const emit = (name: string, value = {}) => host.handlers.get(name)!(value, host.ctx);
+    emit("before_agent_start", { prompt: "private", systemPrompt: "" });
+    emit("before_provider_request");
+    emit("after_provider_response", { status: 200, headers: { key: "private" } });
+    emit("message_end", { message: { role: "assistant" } });
+    emit("tool_execution_start", { toolCallId: "private" });
+    emit("tool_execution_end", { toolCallId: "private", toolName: "read", result: "private" });
+    emit("before_provider_request");
+    for (const delta of ["first", "second"]) emit("message_update", { assistantMessageEvent: { type: "text_delta", delta } });
+    emit("message_end", { message: { role: "assistant" } });
+    const marks = transport.sent.filter(e => e.type === "latency.mark").map(e => e.payload as EventPayloadMap["latency.mark"]);
+    expect(marks.filter(m => m.stage === "first_text").map(m => m.requestId)).toEqual([2]);
+    expect(marks.filter(m => m.stage === "message_end").map(m => m.requestId)).toEqual([1, 2]);
+    expect(marks.filter(m => m.toolId).map(m => m.stage)).toEqual(["tool_start", "tool"]);
+    expect(marks.find(m => m.stage === "provider_headers")).toMatchObject({ status: 200, requestId: 1 });
+    expect(marks.every(m => m.at_ms && m.clockErrorMs !== undefined)).toBe(true);
+    expect(JSON.stringify(marks)).not.toContain("private");
+    ctrl.shutdown();
+  });
+
   it("streams sanitized text_delta to TTS while filtering thinking_delta and fenced code blocks", async () => {
     const transport = new FakeVoiceTransport();
     const host = createMockPiHost();
@@ -208,6 +352,8 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     expect(latencyMarks()).toEqual([
       { trace_id: "trace-2", stage: "asr_received" },
       { trace_id: "trace-2", stage: "submitted" },
+      { trace_id: "trace-2", stage: "agent_start" },
+      { trace_id: "trace-2", stage: "first_text" },
     ]);
     host.handlers.get("message_update")?.(
       {
@@ -384,10 +530,14 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
     expect(transport.sent.filter((event) => event.type === "latency.mark").map((event) => event.payload)).toEqual([
       { trace_id: "previous", stage: "asr_received" },
       { trace_id: "previous", stage: "submitted" },
+      { trace_id: "previous", stage: "agent_start" },
+      { trace_id: "previous", stage: "first_text" },
       { trace_id: "previous", stage: "llm_text" },
       { trace_id: "next", stage: "asr_received" },
       { trace_id: "previous", stage: "cancelled" },
       { trace_id: "next", stage: "submitted" },
+      { trace_id: "next", stage: "agent_start" },
+      { trace_id: "next", stage: "first_text" },
       { trace_id: "next", stage: "llm_text" },
       { trace_id: "next", stage: "finished" },
     ]);

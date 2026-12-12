@@ -95,7 +95,7 @@ function createWindow() {
     show: !isSmoke,
     backgroundColor: "#f6f7f3",
     icon: path.join(__dirname, "assets", "voiceagent.ico"),
-    title: "MambaVoiceLab · 语音延迟记录",
+    title: "MambaVoiceLab · 语音会话诊断",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -122,11 +122,15 @@ function createWindow() {
         await new Promise((r) => setTimeout(r, 1000));
         const title = await mainWin.webContents.executeJavaScript("document.title");
         const snapshot = await mainWin.webContents.executeJavaScript(
-          "({ hasRoot: document.querySelector('h1')?.textContent === '语音延迟记录', hasDesktopBridge: Boolean(window.voiceAgentDesktop?.isElectron), hasControls: [...document.querySelectorAll('button')].map((button) => button.textContent).join('/') === '开始记录/导出日志' })",
+          "({ hasRoot: document.querySelector('h1')?.textContent === '语音会话诊断', hasDesktopBridge: Boolean(window.voiceAgentDesktop?.isElectron), hasControls: document.querySelector('.controls button.primary')?.textContent === '开始记录' && !!document.querySelector('.controls select') })",
         );
         const records = await mainWin.webContents.executeJavaScript(`(async () => {
           const button = document.querySelector("button.primary");
-          if (!button) return false;
+          const mode = document.querySelector(".controls select");
+          if (!mode || !button || button.textContent !== "开始记录") return false;
+          mode.value = "light";
+          mode.dispatchEvent(new Event("change", { bubbles: true }));
+          await new Promise(resolve => setTimeout(resolve, 50));
           const deadline = Date.now() + 4500;
           async function waitFor(state) {
             while (Date.now() < deadline) {

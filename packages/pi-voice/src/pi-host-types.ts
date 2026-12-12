@@ -23,8 +23,10 @@ export interface PiExtensionUIContext {
 export interface PiExtensionContext {
   ui: PiExtensionUIContext;
   hasUI: boolean;
+  model?: { provider: string; id: string };
   cwd: string;
   isIdle(): boolean;
+  hasPendingMessages?(): boolean;
   abort(): void;
 }
 
@@ -108,6 +110,11 @@ export interface PiExtensionAPI {
     event: "before_agent_start",
     handler: (e: PiBeforeAgentStartEvent, ctx: PiExtensionContext) => Promise<PiBeforeAgentStartResult | void> | PiBeforeAgentStartResult | void,
   ): () => void;
+  on(event: "before_provider_request", handler: () => void): () => void;
+  on(event: "message_start", handler: (e: { message: { role: string; content?: string | { type: string; text?: string }[] } }) => void): () => void;
+  on(event: "after_provider_response", handler: (e: { status: number }) => void): () => void;
+  on(event: "message_end", handler: (e: { message: { role: string } }) => void): () => void;
+  on(event: "tool_execution_start", handler: (e: { toolCallId: string }) => void): () => void;
   on(event: "message_update", handler: (e: PiMessageUpdateEvent, ctx: PiExtensionContext) => Promise<void> | void): () => void;
   on(event: "turn_end", handler: (e: PiTurnEndEvent, ctx: PiExtensionContext) => Promise<void> | void): () => void;
   on(event: "agent_settled", handler: (e: PiAgentSettledEvent, ctx: PiExtensionContext) => Promise<void> | void): () => void;

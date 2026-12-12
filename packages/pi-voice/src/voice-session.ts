@@ -98,6 +98,8 @@ function resolveRepoRoot(): string {
   return path.resolve(here, "../../..");
 }
 
+type VoicePrompt = { transcript: string; traceId?: string; at: number };
+
 export class PiVoiceSessionController {
   private readonly pi: PiExtensionAPI;
   private readonly wsUrl: string;
@@ -141,9 +143,17 @@ export class PiVoiceSessionController {
   private bargeInAwaitingNewUtterance = false;
   private lastSubmittedText = "";
   private lastSubmittedAtMs = 0;
-  private pendingLatency?: { transcript: string; traceId: string };
+  private pendingPrompt?: VoicePrompt;
+  private readonly steering: VoicePrompt[] = [];
+  private readonly afterAbort: VoicePrompt[] = [];
+  private awaitingFirstReply = false;
   private latencyTraceId?: string;
   private latencyTextMarked = false;
+  private requestId = 0;
+  private firstTextSeen = false;
+  private toolIds = new Map<string, number>();
+  private clock?: { offset: number; error: number };
+  private probes = 0;
 
   private readonly inputDevice?: number;
   private readonly outputDevice?: number;
@@ -166,7 +176,7 @@ export class PiVoiceSessionController {
 
     const sessionId = options.sessionId ?? `pi_voice_${Date.now().toString(36)}`;
     this.tracker = new GenerationTracker(sessionId);
-    this.sentenceBuffer = new SentenceBuffer({ firstClauseMinChars: 6, sentenceMinChars: 22 });
+    this.sentenceBuffer = new SentenceBuffer({ firstClauseMinChars: 6, sentenceMinChars: 22, skipWaitPreamble: true });
     this.inputDevice = options.inputDevice;
     this.outputDevice = options.outputDevice;
     this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid" });
@@ -247,7 +257,10 @@ export class PiVoiceSessionController {
     }
     this.enabled = false;
     this.pttActive = false;
-    this.pendingLatency = undefined;
+    this.pendingPrompt = undefined;
+    this.steering.length = this.afterAbort.length = 0;
+    this.pendingInterruption = null;
+    this.bargeInAwaitingNewUtterance = false;
     this.clearCurrentSpeech();
     this.cancelActiveSpeech("voice_disabled");
     this.sendAudioControl("stop_mic");
@@ -422,11 +435,10 @@ export class PiVoiceSessionController {
     if (this.activeGeneration && (this.assistantSpeaking || this.playbackCharIndex < this.activeAssistantSpeakable.length)) {
       this.cancelActiveSpeech("reply_replaced");
     }
-    if (this.pendingLatency && event.prompt === this.pendingLatency.transcript) {
-      this.latencyTraceId = this.pendingLatency.traceId;
-      this.latencyTextMarked = false;
-      this.pendingLatency = undefined;
-    }
+    const prompt = this.pendingPrompt;
+    this.pendingPrompt = undefined;
+    if (prompt && event.prompt === prompt.transcript) this.beginVoiceTurn(prompt);
+    else this.awaitingFirstReply = false;
     this.speechMutedForReply = false;
     this.prepareAssistantGeneration();
 
@@ -458,13 +470,70 @@ export class PiVoiceSessionController {
     };
   }
 
+  // Pi consumes a steer inside the existing run, without another before_agent_start.
+  onUserMessageStart(text: string): void {
+    if (!this.enabled || this.steering[0]?.transcript !== text) return;
+    if (this.activeGeneration && (this.assistantSpeaking || this.playbackCharIndex < this.activeAssistantSpeakable.length)) {
+      this.cancelActiveSpeech("reply_replaced");
+    } else {
+      this.markLatency("finished");
+    }
+    this.beginVoiceTurn(this.steering.shift()!);
+    this.speechMutedForReply = false;
+    this.prepareAssistantGeneration();
+  }
+
+  private beginVoiceTurn({ transcript, traceId, at }: VoicePrompt): void {
+    const turn = this.tracker.startTurn();
+    this.metrics.startTurn(turn);
+    this.metrics.mark(turn, { speechEndMs: at, turnCommitMs: at });
+    this.history.recordUserTurn(turn, transcript);
+    this.requestId = 0;
+    this.firstTextSeen = this.latencyTextMarked = false;
+    this.toolIds.clear();
+    this.latencyTraceId = traceId;
+    this.awaitingFirstReply = true;
+    this.markLatency("agent_start");
+  }
+
+  onProviderRequest(): void {
+    if (!this.enabled) return;
+    this.requestId++;
+    this.firstTextSeen = false;
+    if (!this.latencyTraceId) return;
+    const model = this.ctx?.model;
+    this.markLatency("provider_request", this.latencyTraceId, model ? { model: model.provider + "/" + model.id } : {});
+  }
+
+  onProviderHeaders(status: number): void {
+    if (this.requestId) this.markLatency("provider_headers", this.latencyTraceId, { status });
+  }
+
+  onAssistantEnd(): void {
+    this.markLatency("message_end");
+  }
+
+  onToolStart(call: string): void {
+    this.awaitingFirstReply = false;
+    if (!this.latencyTraceId) return;
+    const toolId = this.toolIds.size + 1;
+    this.toolIds.set(call, toolId);
+    this.markLatency("tool_start", this.latencyTraceId, { toolId });
+  }
+
   onMessageUpdate(event: PiMessageUpdateEvent, ctx: PiExtensionContext): void {
     this.ctx = ctx;
     if (!this.enabled) return;
+    if (event.assistantMessageEvent.type.startsWith("toolcall")) this.awaitingFirstReply = false;
     // Strictly consume only user-facing text deltas; thinking_delta and toolcall_delta never enter TTS.
     if (this.speechMutedForReply || event.assistantMessageEvent.type !== "text_delta") return;
     const delta = event.assistantMessageEvent.delta ?? "";
     if (!delta) return;
+    this.awaitingFirstReply = false;
+    if (!this.firstTextSeen) {
+      this.markLatency("first_text");
+      this.firstTextSeen = true;
+    }
 
     if (!this.activeGeneration) {
       this.prepareAssistantGeneration();
@@ -485,7 +554,7 @@ export class PiVoiceSessionController {
   onToolExecutionEnd(event: PiToolExecutionEndEvent): void {
     const turnId = this.tracker.ids.turnId;
     if (!turnId) return;
-    this.markLatency("tool");
+    this.markLatency("tool", this.latencyTraceId, { toolId: this.toolIds.get(event.toolCallId) });
     this.history.recordToolExecution(turnId, {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -498,6 +567,7 @@ export class PiVoiceSessionController {
 
   async onToolCall(event: PiToolCallEvent, ctx: PiExtensionContext): Promise<PiToolCallResult | void> {
     this.ctx = ctx;
+    this.awaitingFirstReply = false;
     if (!this.enabled || !this.voiceApproveTools) return;
     const check = isHighRiskToolCall(event);
     if (!check.risky) return;
@@ -520,6 +590,7 @@ export class PiVoiceSessionController {
   onTurnEnd(event: PiTurnEndEvent, ctx: PiExtensionContext): void {
     this.ctx = ctx;
     if (!this.enabled) return;
+    this.awaitingFirstReply = false;
     if (event.outcome === "error") this.markLatency("error");
     if (event.outcome === "aborted") {
       this.sentenceBuffer.reset();
@@ -538,6 +609,13 @@ export class PiVoiceSessionController {
     }
     this.markLatency(event.aborted ? "cancelled" : "finished");
     this.latencyTraceId = undefined;
+    this.awaitingFirstReply = false;
+    for (const prompt of this.steering.splice(0)) {
+      if (prompt.traceId) this.markLatency("cancelled", prompt.traceId);
+    }
+    // Pi defers prompts submitted inside agent_settled to the next run.
+    const next = this.afterAbort.shift();
+    if (next) this.sendPrompt(next, false);
     this.refreshStatus();
   }
 
@@ -602,6 +680,7 @@ export class PiVoiceSessionController {
         speaker_profile: this.speakerProfile,
         ...(this.latencyTraceId ? {
           trace_id: this.latencyTraceId,
+          ...(this.clock && { at_ms: performance.now() + this.clock.offset }),
           intro_only: /^(嗯+|呃+|啊+|好的?|当然|明白了?|我看看|我来看一下|我来看看这个问题|okay|sure|um|uh)[\s\p{P}]*$/iu.test(text.trim()),
         } : {}),
       },
@@ -629,6 +708,7 @@ export class PiVoiceSessionController {
   }
 
   private cancelActiveSpeech(reason: string, bargeInTraceId?: string): number {
+    this.awaitingFirstReply = false;
     this.markLatency("cancelled");
     this.latencyTraceId = undefined;
     const heardChars = this.playbackCharIndex;
@@ -658,7 +738,21 @@ export class PiVoiceSessionController {
     return heardChars;
   }
 
+  private probeClock(): void {
+    this.transport.sendEvent("latency.sync", { sessionId: this.tracker.ids.sessionId }, { started: performance.now() });
+  }
+
   private handleBackendEvent(event: EventEnvelope): void {
+    if (event.type === "latency.sync" && this.enabled) {
+      const { started, server } = event.payload as EventPayloadMap["latency.sync"];
+      const now = performance.now();
+      const error = (now - started) / 2;
+      if (server !== undefined && Number.isFinite(server) && error >= 0 && (!this.clock || error < this.clock.error)) {
+        this.clock = { offset: server - (now + started) / 2, error };
+      }
+      if (++this.probes < 5) this.probeClock();
+      return;
+    }
     if (!this.enabled) return;
 
     if (event.type === "error") {
@@ -751,11 +845,12 @@ export class PiVoiceSessionController {
       }
 
       const speechDur = Math.max(0, p.audio_end_pts_ms - p.audio_start_pts_ms);
-      if (!interruptedEarly && canInterrupt) {
+      const waiting = this.awaitingFirstReply && this.requestId > 0 && this.ctx?.isIdle() === false;
+      if (!interruptedEarly && (canInterrupt || waiting)) {
         if (this.isAssistantEcho(finalText, echoReference || this.activeAssistantSpeakable)) {
           if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.assistantDucked = false;
-          this.sendAudioControl("resume");
+          if (canInterrupt) this.sendAudioControl("resume");
           this.refreshStatus();
           return;
         }
@@ -773,11 +868,18 @@ export class PiVoiceSessionController {
         ) {
           if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.assistantDucked = false;
-          this.sendAudioControl("resume");
+          if (canInterrupt) this.sendAudioControl("resume");
           this.refreshStatus();
           return;
         }
-        this.triggerBargeInInterrupt(decision.reason, p.trace_id);
+        // Only a confirmed correction may replace a silent pending answer.
+        // Independent questions and work already queued by the host keep their order.
+        const correction = /^(?:不对[，,。\s]|改成|改为|我是说|说错了|更正一下|纠正一下|i meant\b|correction\b)/iu.test(finalText);
+        if (!canInterrupt && (!correction || this.steering.length || this.afterAbort.length || this.ctx?.hasPendingMessages?.())) {
+          this.submitFinalUserTranscript(finalText, p.trace_id);
+          return;
+        }
+        this.triggerBargeInInterrupt(decision.reason, canInterrupt ? p.trace_id : undefined);
         if (pureStop) {
           if (p.trace_id) this.markLatency("ignored", p.trace_id);
           this.finishLocalStop();
@@ -840,12 +942,16 @@ export class PiVoiceSessionController {
     this.refreshStatus();
   }
 
-  private markLatency(stage: EventPayloadMap["latency.mark"]["stage"], traceId = this.latencyTraceId): void {
+  private markLatency(stage: EventPayloadMap["latency.mark"]["stage"], traceId = this.latencyTraceId,
+                      info?: { toolId?: number; status?: number; model?: string }): void {
     if (!traceId) return;
     this.transport.sendEvent(
       "latency.mark",
       { sessionId: this.tracker.ids.sessionId, turnId: this.tracker.ids.turnId },
-      { trace_id: traceId, stage },
+      { trace_id: traceId, stage, ...info,
+        ...(this.clock && { at_ms: performance.now() + this.clock.offset, clockErrorMs: this.clock.error }),
+        ...(traceId === this.latencyTraceId && this.requestId && { requestId: this.requestId }),
+      },
     );
   }
 
@@ -864,31 +970,24 @@ export class PiVoiceSessionController {
     this.lastSubmittedText = transcript;
     this.lastSubmittedAtMs = now;
 
-    const newTurnId = this.tracker.startTurn();
-    this.metrics.startTurn(newTurnId);
-    this.metrics.mark(newTurnId, { speechEndMs: now, turnCommitMs: now });
-    this.history.recordUserTurn(newTurnId, transcript);
     const streaming = this.ctx ? !this.ctx.isIdle() : false;
-    const shouldSteer = streaming || this.bargeInAwaitingNewUtterance;
-    if (streaming && !this.bargeInAwaitingNewUtterance) {
-      this.latencyTraceId = traceId;
-      this.latencyTextMarked = false;
-    } else {
-      // A restarted prompt may be submitted before the interrupted run settles.
-      this.pendingLatency = traceId ? { transcript, traceId } : undefined;
-    }
-    if (traceId) this.markLatency("submitted", traceId);
+    const prompt = { transcript, traceId, at: now };
+    if (streaming && (this.bargeInAwaitingNewUtterance || this.afterAbort.length)) this.afterAbort.push(prompt);
+    else this.sendPrompt(prompt, streaming);
     this.bargeInAwaitingNewUtterance = false;
-
-    if (shouldSteer && streaming) {
-      this.pi.sendUserMessage(transcript, { deliverAs: "steer" });
-    } else {
-      this.pi.sendUserMessage(transcript);
-    }
     this.refreshStatus();
   }
 
+  private sendPrompt(prompt: VoicePrompt, streaming: boolean): void {
+    if (streaming) this.steering.push(prompt);
+    else this.pendingPrompt = prompt;
+    if (prompt.traceId) this.markLatency("submitted", prompt.traceId);
+    this.pi.sendUserMessage(prompt.transcript, streaming ? { deliverAs: "steer" } : undefined);
+  }
+
   private sendSessionInit(): void {
+    this.probes = 0;
+    this.clock = undefined;
     this.transport.sendEvent(
       "session.init",
       { sessionId: this.tracker.ids.sessionId },
@@ -904,6 +1003,7 @@ export class PiVoiceSessionController {
         ...(this.ttsEngine === undefined ? {} : { tts_engine: this.ttsEngine }),
       },
     );
+    this.probeClock();
   }
 
   private sendAudioControl(

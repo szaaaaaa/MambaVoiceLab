@@ -113,9 +113,9 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     hasUI: false, cwd: process.cwd(), isIdle: () => idle,
     abort: () => { idle = true; trace.push({ type: "pi.abort", at_ms: performance.now() }); },
   };
-  function beginResponse() {
+  function beginResponse(prompt: string) {
     idle = false;
-    const context = controller.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, ctx);
+    const context = controller.onBeforeAgentStart({ type: "before_agent_start", prompt, systemPrompt: "" }, ctx);
     if (context?.message) trace.push({ type: "pi.context", at_ms: performance.now(), payload: context.message.details });
   }
   function pushDelta(delta: string) {
@@ -126,13 +126,13 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     controller.onTurnEnd({ type: "turn_end", turnIndex: 0, message: null, outcome: "completed" }, ctx);
     idle = true;
   }
-  function respond(deltas: string[]) {
-    beginResponse();
+  function respond(deltas: string[], prompt = "") {
+    beginResponse(prompt);
     deltas.forEach(pushDelta);
     finishResponse();
   }
-  async function respondStreamed() {
-    beginResponse();
+  async function respondStreamed(prompt: string) {
+    beginResponse(prompt);
     const began = performance.now();
     for (const [index, delta] of technicalDeltas.entries()) {
       const target_ms = began + index * technicalDeltaIntervalMs;
@@ -154,10 +154,10 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
       queueMicrotask(() => {
         if (stopped) return;
         if (streamedTts) {
-          void respondStreamed().catch((failure: unknown) => {
+          void respondStreamed(text).catch((failure: unknown) => {
             trace.push({ type: "error", text: String(failure), at_ms: performance.now() });
           });
-        } else respond(reply);
+        } else respond(reply, text);
       });
     },
   };
