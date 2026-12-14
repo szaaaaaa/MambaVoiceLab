@@ -5,7 +5,7 @@
 在配套的 Windows Pi Desktop 中结束通话，进入「设置 → 语音设置 → 语音组件 → 实时语音对话 → 本地双工」，选择「本地双工架构」。标准方案用 SenseVoice 和 Qwen3 4B，合成可选 MeloTTS 或 Qwen3-TTS。全 Qwen 选项把识别换成 Qwen3-ASR。Ling 与 Qwen4 两项再替换对话模型，须选自动分配。实验对照不改变默认设置。
 
 - [模型文件](../../models/README.md) · [启动与资源检查](../../packages/pi-voice/src/local.ts) · [本地生成与取消](../../packages/pi-voice/src/local-dialogue.ts) · [会话和播放](../../packages/pi-voice/src/voice-session.ts)
-- [架构演变和下一阶段目标](VoiceAgent_PRD.md) · [E01 / E02 复现记录](E01_E02.md) · [Benchmark v2.1](VoiceAgent_Benchmark_v2.md)
+- [架构演变和下一阶段目标](VoiceAgent_PRD.md) · [E02 输入对照 复现记录](E01_E02.md) · [Benchmark v2.1](VoiceAgent_Benchmark_v2.md)
 
 以下保留原节号，方便核对历史记录。[原方案第 1 至 6 节](../archive/v2/PI_ALL_QWEN_DESIGN.md)含早期 A/B 配置、5.5 GiB 预算与当时的计划。第 7 节的 4B 短回放、第 8 节的 MoE 选型与文末的整轮复测采用不同实验条件，分别在各表内比较。
 

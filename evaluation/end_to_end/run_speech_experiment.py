@@ -98,16 +98,22 @@ def main():
     parser.add_argument("model", choices=["rush", "rush-text", "edgein"])
     parser.add_argument("cases", type=Path)
     parser.add_argument("--skip-tail", action="store_true", help="Stop after first sound and full synthesis")
+    parser.add_argument("--matched-prompt", action="store_true", help="Match Rush instructions and decoding budget")
     args = parser.parse_args()
+    if args.matched_prompt and args.model != "rush-text":
+        parser.error("--matched-prompt requires rush-text")
     cases = [c for c in json.loads(args.cases.read_text(encoding="utf-8"))
              if c["action"] in ("respond", "wait_then_respond")]
     captions = load_captions()
     if args.model == "rush-text" and not captions:
         parser.error("rush-text requires SenseVoice")
     model, tts = load_model(args.model)
+    if args.matched_prompt:
+        model.concise = False
     for i, case in enumerate([cases[0], *cases]):
         result = replay(case, model, tts, captions, skip_tail=args.skip_tail)
-        print(json.dumps({"warmup": i == 0, **result}, ensure_ascii=False), flush=True)
+        print(json.dumps({"warmup": i == 0, "model": args.model, "matched_prompt": args.matched_prompt,
+                          "sha256": case["sha256"], **result}, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

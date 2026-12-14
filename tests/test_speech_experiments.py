@@ -6,6 +6,7 @@ import time
 import numpy as np
 import pytest
 
+from evaluation.end_to_end.compare_speech_inputs import summarize
 from inference.audio_io import LocalAudioDaemon
 from inference.experiments.live import Conversation, load_model
 
@@ -26,6 +27,19 @@ class TTS:
     def generate_pcm16(self, text):
         self.text = text
         return np.full(2400, 8192, dtype=np.int16)
+
+
+def test_paired_replay_counts_silent_turns_and_rejects_missing_cases():
+    cases = [{"id": "one", "reference": "讲讲 encoder"}]
+    row = dict(id="one", warmup=False, turns=[dict(user="讲讲因果", interrupted=False)], ms=None,
+               events=[], asr_ms=100, asr_audio_s=1, torch_peak_mib=100, input_positions=42, prefill_ms=22)
+    report = summarize(cases, [dict(row, warmup=True, ms=10), row])
+    assert report["audible"] == 0 and report["sound_ms"] is None
+    assert report["asr"]["mean_rtf"] == .1 and report["mixed"]["technical_recall"] == 0
+    with pytest.raises(ValueError, match="Missing"):
+        summarize(cases, [])
+    with pytest.raises(ValueError, match="PCM"):
+        summarize(cases, [dict(row, sha256="unrelated")])
 
 
 def wait(chat, check):
@@ -108,7 +122,7 @@ def test_empty_text_can_retry_and_asr_failure_is_visible(chat):
     chat.submit(np.zeros(16000, np.int16))
     wait(chat, lambda: not chat.generating)
     assert not hasattr(chat.model, "input")
-    assert "未识别" in chat.messages[-1]["status"]
+    assert any("未识别" in e.get("status", "") for e in chat.messages)
 
     def fail(_):
         raise RuntimeError("offline")

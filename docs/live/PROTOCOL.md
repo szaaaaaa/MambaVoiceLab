@@ -6,7 +6,7 @@
 
 - 按 [README](../../README.md#windows-快速开始)手动启动时，默认示例为 `127.0.0.1:8765`。Pi Desktop 的[本地双工启动器](../../packages/pi-voice/src/local.ts)为语音和对话服务分别分配本机端口，在通话结束时停止自己启动的进程。检查状态时要使用该会话的实际端口。
 - `/ws/v1/voice` 处理语音事件。发送 `session.init` 时声明 `sample_rate`、`role`、`audio_mode`，并按需指定设备、播放模式、识别与合成引擎。控制端使用 `controller`，旁路观测端使用 `observer`。本地设备模式由当前控制端占用，同一设备避免重复打开。
-- `local_device` 由 [Python 音频服务](../../inference/audio_io.py)打开麦克风和播放设备。`ws_pcm` 由客户端收发 PCM。Haru 使用独立的[本地进程](../../inference/haru_live.py)，其他实验路径见 [E01 / E02](E01_E02.md)。
+- `local_device` 由 [Python 音频服务](../../inference/audio_io.py)打开麦克风和播放设备。`ws_pcm` 由客户端收发 PCM。Haru 使用独立的[本地进程](../../inference/haru_live.py)，其他实验路径见 [E02 输入对照](E01_E02.md)。
 
 ## 从收音到播放
 

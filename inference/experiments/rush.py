@@ -6,6 +6,7 @@ rushlive/encoder.py. Only safetensors are loaded, no upstream service code.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 
 import numpy as np
@@ -24,6 +25,7 @@ ASR = MODELS_ROOT / "hf_cache/hub/models--Qwen--Qwen3-ASR-0.6B/snapshots/5eb1441
 PREFIX = "你是一个全双工语音助手，按160ms节拍监听并直接用自然简洁的语言回答用户问题。\n"
 TICK = 2560
 CONTROL, SPEAK, EOT = 248300, 248306, 248307
+SENTENCE_END = re.compile(r"[。！？!?]+[”」』]?")
 
 
 class _DualFFN(nn.Module):
@@ -81,6 +83,7 @@ class QwenText(_QwenBase):
     """SenseVoice transcript control with the native Qwen3.5 non-thinking chat format."""
 
     text_input = True
+    concise = True
 
     @torch.inference_mode()
     def __init__(self) -> None:
@@ -91,11 +94,24 @@ class QwenText(_QwenBase):
     def reply(self, text: str) -> Iterator[tuple[str, str]]:
         if not text.strip() or "<|" in text:
             raise ValueError("无效的语音转写")
-        prompt = (f"<|im_start|>system\n{PREFIX.rstrip()}<|im_end|>\n"
+        system = PREFIX.rstrip()
+        if self.concise:
+            system += ("只用一两句简短的口语回答，不要列表或排版。你不能操作设备或查询外部状态，"
+                       "不要声称已执行任务。听不懂的词请用户确认，信息不足时简短追问。")
+        prompt = (f"<|im_start|>system\n{system}<|im_end|>\n"
                   f"<|im_start|>user\n{text.strip()}<|im_end|>\n"
                   "<|im_start|>assistant\n<think>\n\n</think>\n\n")
         ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
-        yield from self._decode(self.emb(torch.tensor(ids, device=self.device)))
+        length = 0
+        for kind, chunk in self._decode(self.emb(torch.tensor(ids, device=self.device))):
+            if self.concise:
+                # Stop at a sentence boundary, leaving room for a short opening acknowledgment.
+                end = SENTENCE_END.search(chunk, max(0, 23 - length))
+                if end:
+                    yield kind, chunk[:end.end()]
+                    return
+                length += len(chunk)
+            yield kind, chunk
 
 
 class Rush(_QwenBase):

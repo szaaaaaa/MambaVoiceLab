@@ -1,6 +1,6 @@
 # MambaVoiceLab 开发与实验指南
 
-安装与启动见[项目 README](../../README.md)。Pi CLI 任务会话使用下方的扩展挂载流程。配套 Windows Pi Desktop 的本地双工按需启动独立服务，见[模型文件](../../models/README.md)、[通信协议](PROTOCOL.md)和[实测记录](PI_ALL_QWEN_DUPLEX.md)。新研究先复现 [E01 / E02](E01_E02.md)，候选方案与验收指标见[项目目标](VoiceAgent_PRD.md)。
+安装与启动见[项目 README](../../README.md)。Pi CLI 任务会话使用下方的扩展挂载流程。配套 Windows Pi Desktop 的本地双工按需启动独立服务，见[模型文件](../../models/README.md)、[通信协议](PROTOCOL.md)和[实测记录](PI_ALL_QWEN_DUPLEX.md)。新研究从 [E02 输入对照](E01_E02.md) 开始，候选方案与验收指标见[项目目标](VoiceAgent_PRD.md)。
 
 ---
 

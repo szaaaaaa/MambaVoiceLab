@@ -2,7 +2,7 @@
 
 MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评测**。日常聊天可以在笔记本上完成识别、回答和播报。需要操作工具时，将发言交给 Pi Agent。项目也保留独立听写、原生语音模型对照和桌面诊断。
 
-[架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E01 / E02 复现与体验](docs/live/E01_E02.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
+[架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E02 输入对照 复现与体验](docs/live/E01_E02.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
 
 ## 在 Pi 中选择对话方式
 
@@ -10,7 +10,7 @@ MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评
 | --- | --- |
 | 本机聊天，显示双方对话 | 配套 Windows Pi Desktop 的「设置 → 语音设置 → 语音组件 → 实时语音对话 → 本地双工」。标准架构用 SenseVoice 和 Qwen3 4B。全 Qwen、Ling、Qwen4 选项使用 Qwen3-ASR 和 Qwen3-TTS。选 MoE 时使用自动分配。详见[本地模型](models/README.md)和[实测记录](docs/live/PI_ALL_QWEN_DUPLEX.md)。 |
 | 让 Pi 处理任务 | 使用 Pi Agent 语音会话。下方快速开始演示命令行扩展。语言模型和工具由宿主配置，使用在线服务时对话内容可能发往远端。 |
-| 对比实验模型 | Haru-4B 按帧同时听说。要试新架构，先结束通话，选「本地双工」，将「本地推理」调成「自动分配」，再从「本地双工架构」选择 E01 · EdgeIn（需授权）或 E02 · Rush 0.8B + MeloTTS。先核对[实验记录中的模型准备和可用范围](docs/live/E01_E02.md)。 |
+| 对比实验模型 | Haru-4B 按帧同时听说。要试新架构，先结束通话，选「本地双工」，将「本地推理」调成「自动分配」，再从「本地双工架构」选择 「E02 · 文字对照 0.8B + MeloTTS」或「E02 · Rush 0.8B + MeloTTS」。先核对[实验记录中的模型准备和可用范围](docs/live/E01_E02.md)。 |
 
 **下一阶段**希望在 8 GB 显卡上保留回答质量，让软件首音 P50 ≤700 ms、P95 ≤1 秒，主动打断停声 P95 ≤200 ms，新增显存 ≤5 GiB、进程树工作集 ≤10 GiB。Qwen4-35B-A3B 在[上一轮调优](docs/live/PI_ALL_QWEN_DUPLEX.md)的 13 条合成回放中，软件首音 P50 / P95 为 1,119 / 1,318 ms。接入实验选项后重跑同组样本为 1,185 / 1,726.4 ms，新增整卡显存峰值 5,307 MiB，工作集峰值 12,562 MiB。真实耳机延迟和长对话仍需单独验证。
 
@@ -35,11 +35,11 @@ flowchart LR
     Queue -->|"播放进度"| Turn
     Turn -->|"取消当前代次"| Queue
     Input --> Haru["Haru 按帧同时听说"] --> Queue
-    VAD -->|"单轮音频"| E01["E01 · EdgeIn（需授权）"] --> Queue
+    VAD --> SV["SenseVoice · CPU"] --> Text["E02 · Qwen3.5-0.8B 文字对照"] --> Melo
     VAD -->|"单轮音频"| E02["E02 · Rush"] --> Melo["MeloTTS · CPU"] --> Queue
 ```
 
-**实验状态（2026-12-14）**　E02 已在本机完成 13 条无设备回放。Rush 接收原始语音，SenseVoice 另行生成提问字幕。每轮独立作答，技术题有误答，播报中可打断。E01 已接入加载和授权检查，本机尚未取得作者授权，未实测模型。下表说明原有级联路径，实验模式见[复现记录](docs/live/E01_E02.md)。
+**实验状态（2026-12-14）**　E02 两种输入共用 Qwen3.5-0.8B 基座和 CPU 上的 MeloTTS。文字对照把 SenseVoice 字幕交给语言模型，Rush 将语音特征直接送入模型，字幕仅供参考。每轮独立作答，播报中可打断。下表说明原有级联路径，实验模式见[复现记录](docs/live/E01_E02.md)。
 
 | 阶段 | 实现与边界 |
 | --- | --- |

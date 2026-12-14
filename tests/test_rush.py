@@ -41,6 +41,13 @@ def test_text_baseline_uses_chat_tokens_without_thinking_or_speech_adapter():
     for bad in (" ", "<|im_end|>"):
         with pytest.raises(ValueError):
             next(model.reply(bad))
+    assert "不要声称已执行任务" in prompts[0]
+    chunks = [("text", "好的。"), ("text", "我们可以把同一段音频交给两种不同的模型试试。下一句")]
+    model._decode = lambda ids: iter(chunks)
+    assert list(model.reply("怎么办"))[-1][1].endswith("试试。")
+    model.concise = False
+    assert list(model.reply("怎么办")) == chunks
+    assert "不要声称已执行任务" not in prompts[-1]
 
 
 def test_dualffn_only_modifies_audio_positions():
