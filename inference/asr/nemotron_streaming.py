@@ -6,6 +6,7 @@ import gc
 import importlib.util
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -40,6 +41,7 @@ X_ASR_MODEL = "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punc
 X_ASR_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
 VALID_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice", "x_asr")
 DEFAULT_ZH_SIMPLIFIED_PROMPT = "以下是普通话的简体中文句子。"
+_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 ASR_ENGINE_DEFAULT_MODELS: dict[str, str] = {
     "whisper_base": DEFAULT_WHISPER_MODEL,
@@ -271,6 +273,7 @@ class NemotronStreamingASR:
         load_heavy_model: bool = False,
         preroll_ms: int = 300,
         asr_engine: str | None = None,
+        language: str = "zh",
     ) -> None:
         configure_local_model_caches()
         env_engine = (asr_engine or os.getenv("VOICE_AGENT_ASR_ENGINE") or "").strip().lower()
@@ -282,6 +285,7 @@ class NemotronStreamingASR:
             self.model_id = env_model or model_id
             self.asr_engine = infer_asr_engine_from_model_id(self.model_id)
         self.chunk_size_ms = chunk_size_ms
+        self.language = language
         self.chunk_samples = int(16000 * chunk_size_ms / 1000)
         self._preroll_samples = max(0, preroll_ms) * 16
         self.feature_dim = feature_dim
@@ -297,6 +301,7 @@ class NemotronStreamingASR:
         self._hf_prompt_key: tuple[str, str] | None = None
         self._qwen_asr_model: Any = None
         self._sensevoice_recognizer: Any = None
+        self._sensevoice_zh: Any = None
         self._sensevoice_dir: Path | None = None
         self._x_asr_recognizer: Any = None
         self._preloaded_cache: dict[str, Any] = {}
@@ -364,6 +369,7 @@ class NemotronStreamingASR:
                 "sensevoice",
                 self._sensevoice_dir,
                 self._sensevoice_recognizer,
+                self._sensevoice_zh,
             )
 
     def unload_models(self, *, keep_in_cpu_cache: bool = False, clear_cpu_cache: bool = False) -> None:
@@ -377,6 +383,7 @@ class NemotronStreamingASR:
             self._hf_prompt_key = None
             self._qwen_asr_model = None
             self._sensevoice_recognizer = None
+            self._sensevoice_zh = None
             self._sensevoice_dir = None
             self._x_asr_recognizer = None
             if clear_cpu_cache:
@@ -459,8 +466,7 @@ class NemotronStreamingASR:
                 sv_dir = resolve_sensevoice_dir()
                 if sv_dir is None:
                     return False
-                rec = self._build_sensevoice_recognizer(sv_dir)
-                self._preloaded_cache["sensevoice"] = ("sensevoice", sv_dir, rec)
+                self._preloaded_cache["sensevoice"] = ("sensevoice", sv_dir, *self._build_sensevoice_recognizers(sv_dir))
                 return True
             return False
 
@@ -493,8 +499,7 @@ class NemotronStreamingASR:
             self.active_backend = f"qwen-asr:{repo}"
             return True
         if kind == "sensevoice":
-            _, sv_dir, rec = entry
-            self._sensevoice_recognizer = rec
+            _, sv_dir, self._sensevoice_recognizer, self._sensevoice_zh = entry
             self._sensevoice_dir = sv_dir
             self.model_id = "sensevoice-small-onnx"
             self.asr_engine = "sensevoice"
@@ -643,7 +648,7 @@ class NemotronStreamingASR:
                 f"Failed to load Qwen3-ASR model '{repo}' from {default_hf_home()}: {exc}"
             ) from exc
 
-    def _build_sensevoice_recognizer(self, sv_dir: Path) -> Any:
+    def _build_sensevoice_recognizers(self, sv_dir: Path) -> tuple[Any, Any]:
         prefer_int8 = os.getenv("VOICE_AGENT_SENSEVOICE_INT8", "0") == "1"
         primary = sv_dir / ("model.int8.onnx" if prefer_int8 else "model.onnx")
         fallback = sv_dir / ("model.onnx" if prefer_int8 else "model.int8.onnx")
@@ -654,15 +659,25 @@ class NemotronStreamingASR:
         import sherpa_onnx  # type: ignore[import-untyped]
 
         num_threads = max(2, min(4, os.cpu_count() or 4))
-        sv_lang = os.getenv("VOICE_AGENT_SENSEVOICE_LANGUAGE", "auto")
-        return sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=str(model_file),
-            tokens=str(tokens_file),
-            num_threads=num_threads,
-            provider="cpu",
-            language=sv_lang,
-            use_itn=True,
-        )
+
+        def build(path: Path, language: str) -> Any:
+            return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=str(path), tokens=str(tokens_file), num_threads=num_threads,
+                provider="cpu", language=language, use_itn=True,
+            )
+
+        override = os.getenv("VOICE_AGENT_SENSEVOICE_LANGUAGE", "").strip()
+        primary_recognizer = build(model_file, override or "auto")
+        language = os.getenv("VOICE_AGENT_ASR_LANGUAGE", self.language).strip().lower()
+        if override or not language.startswith("zh"):
+            return primary_recognizer, None
+        # SenseVoice fixes the language at load time. Keep auto for code-switching.
+        compact = sv_dir / "model.int8.onnx"
+        try:
+            return primary_recognizer, build(compact if compact.is_file() else model_file, "zh")
+        except Exception:
+            logger.warning("SenseVoice Mandarin retry unavailable", exc_info=True)
+            return primary_recognizer, None
 
     def _load_sensevoice_onnx(self, model_dir: str | Path | None = None) -> None:
         """Loads local Sherpa-ONNX SenseVoice-Small (zero VRAM, CPU ONNX Runtime)."""
@@ -673,13 +688,14 @@ class NemotronStreamingASR:
                 "Run `python -m scripts.download_asr_model --sensevoice` first."
             )
         try:
-            self._sensevoice_recognizer = self._build_sensevoice_recognizer(sv_dir)
+            self._sensevoice_recognizer, self._sensevoice_zh = self._build_sensevoice_recognizers(sv_dir)
             self._sensevoice_dir = sv_dir
             self.model_id = "sensevoice-small-onnx"
             self.asr_engine = "sensevoice"
             self.active_backend = f"sherpa-onnx:{sv_dir.name}"
         except Exception as exc:
             self._sensevoice_recognizer = None
+            self._sensevoice_zh = None
             self._sensevoice_dir = None
             self.active_backend = "unloaded"
             raise RuntimeError(f"Failed to load SenseVoice-Small ONNX from {sv_dir}: {exc}") from exc
@@ -912,11 +928,22 @@ class NemotronStreamingASR:
         if self._sensevoice_recognizer is None or not state.buffer:
             return state.last_partial
         audio = np.concatenate(state.buffer).astype(np.float32) / 32768.0
-        stream = self._sensevoice_recognizer.create_stream()
-        stream.accept_waveform(16000, audio)
-        self._sensevoice_recognizer.decode_stream(stream)
-        raw_text = str(getattr(stream.result, "text", "") or "")
-        asr_lang = os.getenv("VOICE_AGENT_ASR_LANGUAGE", "zh")
+
+        def decode(recognizer: Any) -> str:
+            stream = recognizer.create_stream()
+            stream.accept_waveform(16000, audio)
+            recognizer.decode_stream(stream)
+            return str(getattr(stream.result, "text", "") or "")
+
+        raw_text = decode(self._sensevoice_recognizer)
+        if self._sensevoice_zh is not None and not _HAN.search(raw_text) and re.search(r"[A-Za-zぁ-ヿ가-힣]", raw_text):
+            try:
+                candidate = decode(self._sensevoice_zh)
+                if _HAN.search(candidate):
+                    raw_text = candidate
+            except Exception:
+                logger.warning("SenseVoice Mandarin retry failed", exc_info=True)
+        asr_lang = os.getenv("VOICE_AGENT_ASR_LANGUAGE", self.language)
         return normalize_asr_text(raw_text, language=asr_lang)
 
     def _get_hf_prompt_ids(self, asr_lang: str) -> torch.Tensor | None:

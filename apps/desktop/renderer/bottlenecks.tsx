@@ -5,6 +5,7 @@ import { bottlenecks, columns, latencyRows, latencyRowStatus, latencySummaries, 
 
 export const reasons: Record<string, string> = {
   normal: "正常静音", incomplete: "疑似未完句", no_partial: "暂无转写", after_barge: "提前打断后",
+  possible_resume: "检测到疑似续说",
   adapter: "完成概率达标", smart_turn: "Smart Turn", fixed: "固定静音", ptt: "按键松开",
 };
 

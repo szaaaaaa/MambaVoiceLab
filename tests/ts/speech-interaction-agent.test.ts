@@ -67,11 +67,14 @@ describe("hybrid turn manager, full-duplex interruption, and speculative isolati
     const decide = (transcript: string, silenceDurationMs = 600) => tm.evaluate({
       transcript, vadInSpeech: false, speechDurationMs: 900, assistantSpeaking: false, silenceDurationMs,
     }).event;
-    for (const prefix of ["我想问一下", "请问", "比如说", "时间改成", "麻烦帮我"]) {
+    for (const prefix of ["我想问一下", "请问", "比如说", "时间改成", "麻烦帮我",
+      "我的意思是，当我问完问题之后。", "目前这个是。", "在从。", "我觉得。"]) {
       expect(decide(prefix)).toBe("HOLD");
-      expect(decide(prefix, 1100)).toBe("EOT");
+      expect(decide(prefix, 1480)).toBe("HOLD");
+      expect(decide(prefix, 1500)).toBe("EOT");
     }
     expect(decide("请问时间改成几点了？")).toBe("EOT");
+    expect(decide("当我说完以后，请继续。")).toBe("EOT");
   });
 
   it("classifies EOT, HOLD, Backchannel, Interruption, and Noise accurately", () => {

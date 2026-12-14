@@ -5,19 +5,27 @@ from __future__ import annotations
 import argparse
 import ctypes as ct
 import json
+import os
 import sys
+import time
+from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 from queue import Empty, Full, Queue
-from threading import Event
+from threading import Event, Thread
 
 import numpy as np
 
-from inference.audio_io import LocalAudioDaemon
-
+from inference.asr.nemotron_streaming import StreamingVAD
+from inference.audio_io import LocalAudioDaemon, _CaptureResampler, compute_rms_db
 
 INPUT_RATE = 48000
 OUTPUT_RATE = 24000
+MODEL_SAMPLES = 3200
+FRAME_SECONDS = MODEL_SAMPLES / OUTPUT_RATE
+SILENCE_BUFFER_SAMPLES = 3 * MODEL_SAMPLES  # 400 ms
+AUDIBLE_DBFS = -35.0  # Model output activity, not a measure of intelligibility.
+CAPTURE_HZ = 50  # LocalAudioDaemon delivers 20 ms blocks.
 MAX_SECONDS = 300
 _POINTER = ct.c_void_p
 _OUT = ct.POINTER(_POINTER)
@@ -25,23 +33,66 @@ _SAMPLES = ct.POINTER(ct.c_float)
 _FRAME_CALLBACK = ct.CFUNCTYPE(ct.c_int, _SAMPLES, ct.c_size_t, ct.c_char_p, _POINTER)
 
 
+def _wasapi():
+    import sounddevice as sd
+
+    wasapi = next((api for api in sd.query_hostapis() if api["name"] == "Windows WASAPI"), None)
+    if wasapi is None:
+        raise RuntimeError("无法枚举 Windows WASAPI 音频设备。")
+    return wasapi
+
+
 def input_devices(direction: str = "input") -> dict[str, int]:
     import sounddevice as sd
 
-    # WASAPI lists each Windows endpoint once and avoids MME/DirectSound aliases.
-    wasapi = next((api for api in sd.query_hostapis() if api["name"] == "Windows WASAPI"), None)
-    if wasapi is None:
-        raise RuntimeError("无法枚举 Windows WASAPI 麦克风。")
+    wasapi = _wasapi()
     return {dev["name"]: index for index in wasapi["devices"]
             if (dev := sd.query_devices(index))[f"max_{direction}_channels"] > 0}
 
 
+def _device(direction: str, name: str | None) -> tuple[int, str]:
+    devices = input_devices(direction)
+    index = devices.get(name, -1) if name else _wasapi()[f"default_{direction}_device"]
+    if index < 0:
+        label = "麦克风" if direction == "input" else "输出设备"
+        raise RuntimeError(f"找不到{label}「{name or '系统默认'}」，请检查连接或在语音设置中重新选择。")
+    return index, name or next((label for label, i in devices.items() if i == index), "系统默认")
+
+
+def _model_input(frame: np.ndarray, audio: LocalAudioDaemon) -> np.ndarray:
+    # Leave 6 dB of headroom after the headset AGC. Keep unprocessed input at unity.
+    if audio.headphones and audio.auto_gain_control:
+        return np.rint(frame * 0.5).astype(np.int16)
+    return frame
+
+
+def _check_gpu_memory(dll, weights: Path) -> None:
+    dll.speech_device_count.restype = ct.c_size_t
+    dll.speech_device_get_kind.argtypes = [ct.c_size_t, ct.POINTER(ct.c_int)]
+    dll.speech_device_memory.argtypes = [ct.c_size_t, ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_uint64)]
+    kind, total, free = ct.c_int(), ct.c_uint64(), ct.c_uint64()
+    for index in range(dll.speech_device_count()):
+        if dll.speech_device_get_kind(index, ct.byref(kind)) or kind.value not in (1, 2):
+            continue
+        # "gpu" selects the first GPU. Only reject severe pressure on a discrete device.
+        if kind.value == 1 and dll.speech_device_memory(index, ct.byref(total), ct.byref(free)) == 0:
+            required = weights.stat().st_size
+            if total.value and required - free.value >= 2 * 1024**3:
+                raise RuntimeError(
+                    f"Haru 权重约 {required >> 20} MiB，当前可用显存仅 {free.value >> 20} MiB。"
+                    "请释放显存后重试，或切回 Pi。"
+                )
+        return
+
+
 class HaruDialogue:
     def __init__(self, library: Path, weights: Path, play, cleanup: ExitStack) -> None:
+        # Smaller Vulkan weight buffers limit the cost of spilling a block into shared memory.
+        os.environ.setdefault("GGML_VK_SUBALLOCATION_BLOCK_SIZE", str(256 * 1024**2))
         self.dll = ct.CDLL(str(library.resolve()))
         for name, params in {
             "load_params_new": [_OUT], "load_params_set_device": [_POINTER, ct.c_char_p],
-            "load_params_set_warmup": [_POINTER, ct.c_int], "model_load": [ct.c_char_p, _POINTER, _OUT],
+            "model_load": [ct.c_char_p, _POINTER, _OUT],
             "request_new": [_POINTER, _OUT], "request_set_string": [_POINTER, ct.c_int, ct.c_char_p],
             "request_set_float": [_POINTER, ct.c_int, ct.c_double],
             "dialogue_start": [_POINTER, ct.c_int, _FRAME_CALLBACK, _POINTER, _OUT],
@@ -54,12 +105,12 @@ class HaruDialogue:
             free.restype = None
         self.dll.speech_last_error.restype = ct.c_char_p
         self.dll.speech_last_error_option.restype = ct.c_char_p
+        _check_gpu_memory(self.dll, weights)
 
         params, model, self.request, self.dialogue = (_POINTER() for _ in range(4))
         self.check(self.dll.speech_load_params_new(ct.byref(params)))
         cleanup.callback(self.dll.speech_load_params_free, params)
         self.check(self.dll.speech_load_params_set_device(params, b"gpu"))
-        self.check(self.dll.speech_load_params_set_warmup(params, 1))
         self.check(self.dll.speech_model_load(str(weights).encode(), params, ct.byref(model)))
         cleanup.callback(self.dll.speech_model_free, model)
         self.check(self.dll.speech_request_new(model, ct.byref(self.request)))
@@ -91,7 +142,34 @@ class HaruDialogue:
             detail = self.dll.speech_last_error() or f"speech.cpp 返回 {status}".encode()
             raise RuntimeError(detail.decode("utf-8", errors="replace"))
 
+    def check_realtime(self) -> None:
+        """Warm up a disposable conversation without playing it or advancing the live context."""
+        probe = _POINTER()
+        discard = _FRAME_CALLBACK(lambda *_: 0)
+        silence = (ct.c_float * MODEL_SAMPLES)()
+        try:
+            self.check(self.dll.speech_dialogue_start(self.request, OUTPUT_RATE, discard, None, ct.byref(probe)))
+            # At the native model rate, a push is exactly one step, including the codec.
+            self.check(self.dll.speech_dialogue_push(probe, silence, MODEL_SAMPLES))
+            for _ in range(2):
+                started = time.perf_counter()
+                for _ in range(6):
+                    self.check(self.dll.speech_dialogue_push(probe, silence, MODEL_SAMPLES))
+                seconds = (time.perf_counter() - started) / 6
+                print(f"Haru 预热后每帧平均 {seconds * 1000:.1f} ms。", file=sys.stderr)
+                if seconds <= FRAME_SECONDS:
+                    return
+            raise RuntimeError(
+                f"Haru 连续两次测速都跟不上录音，最近每帧平均 {seconds * 1000:.0f} ms，"
+                f"实时需要 {FRAME_SECONDS * 1000:.0f} ms 以内。请释放显存后重试，或切回 Pi。"
+            )
+        finally:
+            self.dll.speech_dialogue_free(probe)
+
     def start(self) -> None:
+        if self.dialogue.value:
+            self.dll.speech_dialogue_free(self.dialogue)
+            self.dialogue.value = None
         self.check(self.dll.speech_dialogue_start(self.request, INPUT_RATE, self.frame, None, ct.byref(self.dialogue)))
 
     def push(self, pcm16: np.ndarray) -> bool:
@@ -103,17 +181,31 @@ class HaruDialogue:
         return True
 
 
-def run(library: Path, weights: Path, name: str | None, output: str | None = None) -> None:
-    device = input_devices().get(name) if name else None
-    output_device = input_devices("output").get(output) if output else None
-    if output and output_device is None:
-        raise RuntimeError(f"找不到输出设备「{output}」。")
-    if name and device is None:
-        raise RuntimeError(f"找不到麦克风「{name}」，请重新连接或在语音设置中选择其他设备。")
+def _read_controls(fd: int, restart: Event) -> None:
+    # Read the desktop's single-byte command without a buffered stdin lock at shutdown.
+    try:
+        while command := os.read(fd, 1):
+            if command == b"R":
+                restart.set()
+    except OSError:
+        return  # Desktop closed its pipe.
 
-    audio = LocalAudioDaemon(input_sample_rate=INPUT_RATE, output_sample_rate=OUTPUT_RATE, aec_enabled=False)
-    pending: Queue[np.ndarray] = Queue(maxsize=50)
-    overflow = Event()
+
+def run(
+    library: Path, weights: Path, name: str | None, output: str | None = None, *, restart: Event | None = None,
+) -> None:
+    device, name = _device("input", name)
+    output_device, output = _device("output", output)
+    audio = LocalAudioDaemon(input_sample_rate=INPUT_RATE, output_sample_rate=OUTPUT_RATE)
+    audio.set_playback_profile(None, output_device)
+    # The legacy speaker gate preserves more near-end speech during double talk.
+    enhance = audio.headphones and "webrtc" in audio.audio_frontend_info()["available_engines"]
+    audio.set_audio_frontend("webrtc" if enhance else "legacy", noise_suppression=enhance, auto_gain_control=enhance)
+    sent_samples: int
+    previous_silent: bool
+    trim_silence: bool
+    output_level: float
+    first_sound: int | None
 
     def capture(frame: np.ndarray, _pts_ms: float, _rms_db: float) -> None:
         try:
@@ -122,25 +214,115 @@ def run(library: Path, weights: Path, name: str | None, output: str | None = Non
             overflow.set()
 
     def play(pcm16: np.ndarray) -> None:
-        audio.enqueue_tts_pcm24k(pcm16, turn_id="haru", generation_id="haru", generation_tag=0, char_start=0, char_end=0, output_device=output_device)
+        nonlocal sent_samples, previous_silent, trim_silence, output_level, first_sound
+        if not listening or not pcm16.size:
+            return
+        # Catching up after a stall produces a burst. Shorten only sustained
+        # codec silence (peak below -72 dBFS) beyond the normal jitter buffer.
+        silent = int(pcm16.min()) >= -8 and int(pcm16.max()) <= 8
+        if trim_silence and silent and previous_silent:
+            played = round(audio.current_cursor().played_duration_ms * OUTPUT_RATE / 1000)
+            remaining = SILENCE_BUFFER_SAMPLES - (sent_samples - played)
+            if remaining <= 0:
+                return
+            pcm16 = pcm16[:remaining]
+        elif trim_silence and sent_samples and not silent and not previous_silent:
+            # If playback ran dry mid-speech, retain the recovered buffer for later stalls.
+            trim_silence = audio.current_cursor().mode != "idle"
+        audio.enqueue_tts_pcm24k(pcm16, turn_id="haru", generation_id=generation, generation_tag=0, char_start=0, char_end=0, output_device=output_device)
+        sent_samples += pcm16.size
+        output_level = max(output_level, compute_rms_db(pcm16.astype(np.float32) / 32768))
+        if first_sound is None and output_level > AUDIBLE_DBFS:
+            first_sound = sent_samples
+        previous_silent = silent
 
     with ExitStack() as cleanup:
         cleanup.callback(audio.close)
         dialogue = HaruDialogue(library, weights, play, cleanup)
-        if not audio.ensure_output_stream(output_device=output_device):
-            raise RuntimeError("无法打开系统默认音频输出设备。")
-        dialogue.start()
-        if not audio.start_capture(capture, input_device=device):
-            raise RuntimeError(f"无法打开麦克风「{name}」，请检查连接和麦克风权限。")
-        print(f"Haru 正在使用麦克风「{name}」。", file=sys.stderr, flush=True)
-        while not overflow.is_set():
-            try:
-                frame = pending.get(timeout=3)
-            except Empty:
-                raise RuntimeError(f"麦克风「{name}」未返回音频，请检查连接。") from None
-            if not dialogue.push(frame):
+        dialogue.check_realtime()
+        session = 0
+        while True:
+            # A manual restart keeps the loaded weights, but no old PCM, playback
+            # position, VAD history or dialogue state belongs to the new session.
+            session += 1
+            generation = f"haru-{session}"
+            pending: Queue[np.ndarray] = Queue(maxsize=CAPTURE_HZ)
+            overflow = Event()
+            listening = False
+            sent_samples = 0
+            previous_silent = False
+            trim_silence = True
+            output_level = -90.0
+            first_sound = None
+
+            vad = StreamingVAD()
+            resampler = _CaptureResampler(INPUT_RATE, 16000)
+            preroll: deque[np.ndarray] = deque(maxlen=20)  # 400 ms covers delayed detection of soft onsets.
+            silent_frames = 0
+            speech_frames = 0
+            last_speech: int | None = None
+            level = -90.0
+            last_played = 0
+            stalled = 0
+            if not audio.ensure_output_stream(output_device=output_device):
+                raise RuntimeError(f"无法打开音频输出设备「{output}」。")
+            dialogue.start()
+            if not audio.start_capture(capture, input_device=device):
+                raise RuntimeError(f"无法打开麦克风「{name}」，请检查连接和麦克风权限。")
+            for count in range(1, MAX_SECONDS * CAPTURE_HZ + 1):
+                if restart is not None and restart.is_set():
+                    restart.clear()
+                    audio.stop_capture()
+                    audio.cancel()
+                    break
+                if overflow.is_set():
+                    raise RuntimeError("Haru 推理跟不上实时录音，积压已超过 1 秒。请释放显存后重试，或切回 Pi。")
+                try:
+                    frame = pending.get(timeout=3)
+                except Empty:
+                    raise RuntimeError(f"麦克风「{name}」未返回音频，请检查连接。") from None
+                if count == 1:
+                    print(json.dumps({"kind": "ready", "input": name, "output": output}), flush=True)
+                frame = _model_input(frame, audio)
+                # After the first utterance VAD only drives status. Never gate the
+                # live conversation or drop the user's audio while the model speaks.
+                voiced = vad.score_frame(resampler.process(frame.astype(np.float32))) >= 0.5
+                speech_frames = speech_frames + 1 if voiced else 0
+                if speech_frames >= 5:
+                    last_speech = count
+                silent_frames = 0 if frame.any() else silent_frames + 1
+                level = max(level, compute_rms_db(frame.astype(np.float32) / 32768))
+                if count % (CAPTURE_HZ // 2) == 0:
+                    played = round(audio.current_cursor().played_duration_ms * OUTPUT_RATE / 1000) if sent_samples else 0
+                    # A live stream can stop consuming the queue without raising an exception.
+                    stalled = stalled + 1 if sent_samples > played and played == last_played else 0
+                    if stalled >= 3:
+                        raise RuntimeError(f"输出设备「{output}」停止播放，请检查连接或在语音设置中重选输出设备。")
+                    last_played = played
+                    if output_level > AUDIBLE_DBFS:
+                        last_speech = None
+                    print(json.dumps({
+                        "kind": "level", "dbfs": level, "silent": silent_frames >= 3 * CAPTURE_HZ,
+                        "detected": listening, "outputDbfs": output_level,
+                        "played": first_sound is not None and played >= first_sound,
+                        "waiting": last_speech is not None and count - last_speech >= 4 * CAPTURE_HZ,
+                    }), flush=True)
+                    level = output_level = -90.0
+                if not listening:
+                    preroll.append(frame)
+                    if not voiced:
+                        continue
+                    # Gate only the first utterance. Haru needs continuous audio for full duplex.
+                    listening = True
+                    for buffered in preroll:
+                        if not dialogue.push(buffered):
+                            return
+                    preroll.clear()
+                    continue
+                if not dialogue.push(frame):
+                    return
+            else:
                 return
-        raise RuntimeError("Haru 推理跟不上实时录音，积压已超过 1 秒。")
 
 
 def main() -> int:
@@ -148,6 +330,7 @@ def main() -> int:
     parser.add_argument("--list-inputs", action="store_true")
     parser.add_argument("--list-devices", action="store_true")
     parser.add_argument("--output")
+    parser.add_argument("--control-stdin", action="store_true")
     parser.add_argument("--library", type=Path)
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--input", dest="input_name")
@@ -160,7 +343,11 @@ def main() -> int:
         elif args.list_inputs:
             print(json.dumps(list(input_devices())))
         else:
-            run(args.library, args.weights, args.input_name, args.output)
+            restart = None
+            if args.control_stdin:
+                restart = Event()
+                Thread(target=_read_controls, args=(sys.stdin.fileno(), restart), daemon=True).start()
+            run(args.library, args.weights, args.input_name, args.output, restart=restart)
     except (OSError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr, flush=True)
         return 1

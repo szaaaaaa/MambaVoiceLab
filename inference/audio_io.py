@@ -397,9 +397,10 @@ class LocalAudioDaemon:
         if self.headless:
             return True
         if self._out_stream is not None:
-            if output_device == self._output_device:
+            if output_device == self._output_device and self._out_stream.active:
                 return True
-            self._out_stream.close()
+            if not self._out_stream.closed:
+                self._out_stream.close()
             self._out_stream = None
         try:
             import sounddevice as sd  # type: ignore[import-untyped]

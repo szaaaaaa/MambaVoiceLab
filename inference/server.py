@@ -16,7 +16,6 @@ import logging
 import os
 import re
 import shutil
-import time
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -52,8 +51,11 @@ from inference.turn_adapter.smart_turn import SMART_TURN_SAMPLES
 
 # Keep the hesitation vocabulary in sync with packages/interaction/turn-manager.ts.
 _ZH_HOLD = ("那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃",
-            "比如说", "例如", "改成", "改为", "请帮我", "麻烦帮我")
-_ZH_REQUEST_PREFIX = frozenset(("请问", "我想问一下", "我想知道", "能不能帮我"))
+            "比如说", "例如", "改成", "改为", "请帮我", "麻烦帮我",
+            "也就是说", "我的意思是", "我说的是", "这个是", "那个是", "然后再", "再从")
+_ZH_REQUEST_PREFIX = frozenset(("请问", "我想问一下", "我想知道", "能不能帮我",
+                                "那么", "我想", "我觉得", "我认为", "在从", "从", "帮我"))
+_ZH_TIME_CLAUSE = re.compile(r"(?:^|[，,。！？!?]|我的意思是)\s*当[^，,。！？!?]+(?:之后|以后|的时候)$")
 _EN_HOLD = frozenset("um uh er and or but so because like well the a to of that".split())
 
 
@@ -62,7 +64,8 @@ def _looks_incomplete(text: str) -> bool:
     if text.endswith(("...", "…", ",", "，", "、", "-", "—")):
         return True
     text = re.sub(r"[.,!?;:。！？，、；：]+$", "", text).rstrip()
-    return text in _ZH_REQUEST_PREFIX or text.endswith(_ZH_HOLD) or (bool(text) and text.split()[-1] in _EN_HOLD)
+    return (text in _ZH_REQUEST_PREFIX or text.endswith(_ZH_HOLD) or bool(_ZH_TIME_CLAUSE.search(text))
+            or (bool(text) and text.split()[-1] in _EN_HOLD))
 
 
 class AgentTurnRequest(BaseModel):
@@ -568,7 +571,11 @@ def create_app(
             return event.timestamp_ms
         push_to_talk = False
         last_speech_pts_ms = 0.0
+        weak_speech_until_ms = 0.0
         last_partial = ""
+        prepare_first_clause = False
+        preview_id = preview_text = ""
+        prepared: tuple[str, str, Any, np.ndarray] | None = None
         barge_in_cancelled = False
         playback_overlap = False
         partial_barge_stop: tuple[float, str] | None = None
@@ -580,6 +587,7 @@ def create_app(
         end_threshold = float(turn_cfg.get("eot_probability_threshold", 0.72))
         normal_timeout_ms = float(turn_cfg.get("normal_silence_timeout_ms", 600))
         conservative_timeout_ms = float(turn_cfg.get("conservative_silence_timeout_ms", 1100))
+        incomplete_timeout_ms = float(turn_cfg.get("incomplete_silence_timeout_ms", conservative_timeout_ms))
         send_lock = asyncio.Lock()
         loop = asyncio.get_running_loop()
 
@@ -608,7 +616,7 @@ def create_app(
                 await broadcast_to_observers(event)
 
         async def finish_utterance(endpoint_ms: float, *, manual: bool = False) -> None:
-            nonlocal last_traced_speech
+            nonlocal last_traced_speech, preview_id, preview_text
             sess = runtime.get_session(session_id)
             sess.in_speech = False
             if audio_mode == "local_device":
@@ -622,6 +630,9 @@ def create_app(
                     record_event("asr.error", "asr", operation="finalize", error_type=type(exc).__name__)
                 raise
             final_ms = trace_ms()
+            if preview_text != final_out.partial_text.strip():
+                preview_id = ""
+            preview_text = ""
             if final_out.partial_text or audio_mode == "local_device":
                 event = make_event(
                     "asr.final",
@@ -669,10 +680,11 @@ def create_app(
         async def ingest_mic_pcm(
             pcm16: np.ndarray, pts_ms: float, rms_db: float | None = None, queued_ms: float | None = None
         ) -> None:
-            nonlocal frame_counter, last_speech_pts_ms, last_partial, barge_in_cancelled
+            nonlocal frame_counter, last_speech_pts_ms, last_partial, barge_in_cancelled, weak_speech_until_ms
             nonlocal playback_overlap, partial_barge_stop
             nonlocal completion_probability, smart_turn_probability
             nonlocal utterance_id, endpoint_info
+            nonlocal preview_id, preview_text, prepared
             dequeued_ms = trace_ms()
             frame_counter += 1
             sess = runtime.get_session(session_id)
@@ -720,6 +732,8 @@ def create_app(
                 elif not last_partial or _looks_incomplete(last_partial):
                     reason = "incomplete" if last_partial else "no_partial"
                     timeout_ms = conservative_timeout_ms
+                    if runtime.turn_strategy == "hybrid" and re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", last_partial):
+                        timeout_ms = incomplete_timeout_ms
                 elif runtime.turn_strategy == "adapter" and completion_probability >= end_threshold:
                     reason = "adapter"
                     completion_used = True
@@ -729,11 +743,22 @@ def create_app(
                     completion_used = runtime.turn_strategy == "adapter"
                     # Playback is already off, so allow a pause before the user's correction or follow-up.
                     timeout_ms = max(normal_timeout_ms, 760) if barge_in_cancelled else normal_timeout_ms
+                    if runtime.turn_strategy == "hybrid" and sess.in_speech and not speech_frame:
+                        # A weak onset can precede the next voiced frame. Never move the measured speech tail.
+                        if 0 < runtime.vad_end_threshold / 2 <= vad_prob:
+                            weak_speech_until_ms = silence_ms + 200
+                        grace_ms = min(weak_speech_until_ms, conservative_timeout_ms)
+                        if grace_ms > timeout_ms:
+                            reason, timeout_ms = "possible_resume", grace_ms
             starting = not sess.in_speech and vad_prob >= runtime.vad_start_threshold
             if starting:
                 utterance_id = uuid4().hex
+                preview_id = preview_text = ""
+                prepared = None
             frame_trace = utterance_id if starting or sess.in_speech else None
             silent = sess.in_speech and not speech_frame
+            if not silent:
+                weak_speech_until_ms = 0.0
             ending = silent and not push_to_talk and silence_ms + 1e-6 >= timeout_ms
             if recording:
                 record_event("vad.frame", "vad", voice_session_id=session_id, frame_id=frame_counter,
@@ -820,6 +845,22 @@ def create_app(
                              audio_start_pts_ms=sess.speech_start_pts_ms,
                              text=asr_out.partial_text, compute_ms=asr_out.compute_time_ms)
             last_partial = asr_out.partial_text if sess.in_speech else ""
+            if prepare_first_clause and sess.in_speech:
+                # Keep the real endpoint unchanged. Resuming speech or revising
+                # the transcript invalidates the speculative audio.
+                eligible = (
+                    silent and not push_to_talk and silence_ms >= 140 and reason == "normal"
+                    and not playback_overlap and runtime.asr.asr_engine == "sensevoice"
+                    and runtime.tts_engine == "melo" and not _looks_incomplete(last_partial)
+                )
+                candidate = last_partial.strip() if eligible else ""
+                if candidate != preview_text:
+                    prepared = None
+                    preview_text = candidate
+                    preview_id = uuid4().hex if candidate else ""
+                    await send_json_event(make_event("asr.preview", session_id, {
+                        "text": candidate, "preview_id": preview_id,
+                    }), mirror_observers=False)
             if last_partial and asr_out.partial_stability is not None and runtime.asr.active_backend != "unloaded":
                 await send_json_event(
                     make_event(
@@ -897,7 +938,7 @@ def create_app(
                         await send_json_event(lvl_evt, mirror_observers=False)
 
         async def run_tts_request(envelope: EventEnvelope) -> None:
-            nonlocal tts_seq
+            nonlocal tts_seq, prepared
             payload = envelope.payload
             text = str(payload.get("text", ""))
             sentence_index = int(payload.get("sentence_index", 0))
@@ -914,11 +955,19 @@ def create_app(
                 if trace_id:
                     trace_latency(trace_id, "tts_started", trace_ms(), segment=sentence_index,
                                   tts=runtime.active_ids.get("tts"))
-                async for chunk in runtime.active_tts.synthesize_stream(
+                engine = runtime.active_tts
+                cached = {}
+                if sentence_index == 0 and prepared is not None:
+                    key, clause, source, pcm = prepared
+                    prepared = None
+                    if key == preview_id and clause == text and source is engine and speaker == "default":
+                        cached["prepared_pcm"] = pcm
+                async for chunk in engine.synthesize_stream(
                     text,
                     base_char_start=char_start,
                     speaker_profile=speaker,
                     cancel_event=cancel_event,
+                    **cached,
                 ):
                     if cancel_event.is_set():
                         return
@@ -936,6 +985,7 @@ def create_app(
                             "char_end": chunk.char_end,
                             "duration_ms": round(chunk.duration_ms, 2),
                             "ttfa_ms": round(chunk.ttfa_ms, 2),
+                            **({"prepared": True} if cached else {}),
                             "generation_tag": generation_tag,
                             "sample_rate": chunk.sample_rate,
                         },
@@ -995,9 +1045,24 @@ def create_app(
                     runtime.finish_tts_generation(envelope.session_id, generation_tag)
 
         async def tts_worker() -> None:
+            nonlocal prepared
             while True:
                 envelope = await tts_queue.get()
                 try:
+                    if envelope.type == "tts.prepare":
+                        # Same worker as playback synthesis, but no generation,
+                        # cursor, observers or audio output until a real request.
+                        key = envelope.payload.get("preview_id")
+                        engine = runtime.melo_tts
+                        if key and key == preview_id and engine is not None:
+                            clause = envelope.payload["text"]
+                            try:
+                                pcm = await asyncio.to_thread(engine.generate_pcm16, clause)
+                                if key == preview_id and pcm.size:
+                                    prepared = (key, clause, engine, pcm)
+                            except Exception:
+                                logging.getLogger(__name__).warning("Melo preparation failed; retrying on commit")
+                        continue
                     await run_tts_request(envelope)
                 finally:
                     tts_queue.task_done()
@@ -1130,6 +1195,9 @@ def create_app(
                             else "ws_pcm"
                         )
                         controller_trace_version = int(envelope.payload.get("latency_trace_version") == 1)
+                        prepare_first_clause = audio_mode == "local_device" and envelope.payload.get("prepare_first_clause") is True
+                        preview_id = preview_text = ""
+                        prepared = None
                         output_device = envelope.payload.get("output_device")
                         if audio_mode == "local_device":
                             if dictation.active:
@@ -1312,6 +1380,12 @@ def create_app(
                                 detail["model"] = model
                             trace_latency(trace_id, stage, pi_time(envelope), **detail,
                                           **({"code": "agent_error"} if stage == "error" else {}))
+
+                    elif envelope.type == "tts.prepare":
+                        clause = envelope.payload.get("text")
+                        if (prepare_first_clause and preview_text and preview_id == envelope.payload.get("preview_id")
+                                and isinstance(clause, str) and 0 < len(clause) <= 64 and tts_queue.empty()):
+                            tts_queue.put_nowait(envelope)
 
                     elif envelope.type == "tts.synthesize":
                         record_event("tts.queued", "tts", generation_id=envelope.generation_id,

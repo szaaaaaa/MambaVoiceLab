@@ -37,6 +37,7 @@ export type ProtocolEventType =
   | "vad.end"
   | "vad.state"
   | "asr.partial"
+  | "asr.preview"
   | "asr.final"
   | "latency.sync"
   | "latency.mark"
@@ -48,6 +49,7 @@ export type ProtocolEventType =
   | "approval.request"
   | "approval.response"
   | "tts.synthesize"
+  | "tts.prepare"
   | "tts.chunk"
   | "playback.ack"
   | "playback.cursor"
@@ -61,6 +63,7 @@ export interface EventPayloadMap {
     role?: ClientRole;
     audio_mode?: AudioMode;
     latency_trace_version?: 1;
+    prepare_first_clause?: boolean;
     playback_profile?: PlaybackProfile;
     input_device?: number | string | null;
     output_device?: number | string | null;
@@ -104,6 +107,7 @@ export interface EventPayloadMap {
     pts_ms: number;
     event: "start" | "ongoing" | "end";
   };
+  "asr.preview": { text: string; preview_id: string };
   "asr.partial": {
     text: string;
     stability: number;
@@ -179,6 +183,7 @@ export interface EventPayloadMap {
     source: "ui" | "voice" | "timeout" | "policy";
     reason: string;
   };
+  "tts.prepare": { text: string; preview_id: string };
   "tts.synthesize": {
     sentence_index: number;
     text: string;
@@ -191,6 +196,7 @@ export interface EventPayloadMap {
     at_ms?: number;
   };
   "tts.chunk": {
+    prepared?: boolean;
     sentence_index: number;
     chunk_index: number;
     char_start: number;

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,57 @@ from inference.audio_io import LocalAudioDaemon, _CaptureResampler
 from inference.protocol import StreamKind, encode_audio_frame, make_event
 from inference.runtime_manager import InferenceRuntimeManager
 from inference.server import create_app
+
+
+def test_sensevoice_language_precedence(monkeypatch, tmp_path):
+    (tmp_path / "tokens.txt").touch()
+    (tmp_path / "model.onnx").touch()
+    fake = SimpleNamespace(from_sense_voice=lambda **kwargs: kwargs["language"])
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(OfflineRecognizer=fake))
+    monkeypatch.delenv("VOICE_AGENT_SENSEVOICE_LANGUAGE", raising=False)
+    monkeypatch.delenv("VOICE_AGENT_ASR_LANGUAGE", raising=False)
+    asr = NemotronStreamingASR(device="cpu")
+    assert asr._build_sensevoice_recognizers(tmp_path) == ("auto", "zh")
+    assert NemotronStreamingASR(language="auto")._build_sensevoice_recognizers(tmp_path) == ("auto", None)
+    monkeypatch.setenv("VOICE_AGENT_ASR_LANGUAGE", "en")
+    assert asr._build_sensevoice_recognizers(tmp_path) == ("auto", None)
+    monkeypatch.setenv("VOICE_AGENT_ASR_LANGUAGE", "zh-CN")
+    assert asr._build_sensevoice_recognizers(tmp_path) == ("auto", "zh")
+    monkeypatch.setenv("VOICE_AGENT_SENSEVOICE_LANGUAGE", "auto")
+    assert asr._build_sensevoice_recognizers(tmp_path) == ("auto", None)
+
+
+def test_sensevoice_rechecks_foreign_text_only_and_keeps_original_on_failure():
+    asr = NemotronStreamingASR(device="cpu")
+    primary = SimpleNamespace(text="什么是 Transformer？")
+    retry = SimpleNamespace(text="那么。")
+    calls = []
+
+    def recognizer(result):
+        def decode(stream):
+            calls.append(result)
+            if result.text is None:
+                raise RuntimeError("decoder unavailable")
+            stream.result = result
+        return SimpleNamespace(create_stream=lambda: SimpleNamespace(accept_waveform=lambda *_: None),
+                               decode_stream=decode)
+
+    asr._sensevoice_recognizer = recognizer(primary)
+    asr._sensevoice_zh = recognizer(retry)
+
+    def transcribe():
+        asr.process_chunk("s", np.ones(320, dtype=np.int16), is_speech=True, extract_features=False)
+        return asr.finalize_utterance("s").partial_text
+
+    assert transcribe() == primary.text and calls == [primary]
+    primary.text = "No."
+    assert transcribe() == "那么。"
+    primary.text, retry.text = "クいに？", "可以。"
+    assert transcribe() == "可以。"
+    primary.text, retry.text = "Transformer", "transform"
+    assert transcribe() == "Transformer"
+    retry.text = None
+    assert transcribe() == "Transformer"
 
 
 def test_whisper_realtime_keeps_only_preroll_and_throttles_partial(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,8 +194,11 @@ def test_whisper_step_passes_attention_mask_and_long_token_budget() -> None:
 
 @pytest.mark.parametrize(("partial", "expected_ms", "stop", "continued_text"), [
     ("帮我看一下报错", 600, False, None),
-    ("我想改一下那个", 1100, False, None),
-    ("还是先看看，", 1100, False, None),
+    ("我想改一下那个", 1500, False, None),
+    ("还是先看看，", 1500, False, None),
+    ("目前这个是。", 1500, False, None),
+    ("Help me open um", 1100, False, None),
+    ("当我问完之后。", 2060, False, "当我问完之后，怎么提速？"),
     ("停下", 600, False, None),
     ("停下", 760, True, None),
     ("先停", 1580, True, "先停，我查一下日志。"),
@@ -209,8 +264,9 @@ def test_local_ws_adaptive_eot_and_fresh_partials(
 
         monkeypatch.setattr(runtime.vad, "score_frame", count_score)
         monkeypatch.setattr(runtime.asr, "finalize_utterance", finalize)
-        for index in range(16, 112):
-            frame(index, bool(continued_text) and 47 <= index < 57)
+        resume = 47 if stop else 79  # 620 ms after a stop, 1260 ms inside an unfinished clause.
+        for index in range(16, 128):
+            frame(index, bool(continued_text) and resume <= index < resume + 10)
         send("model.switch", {"target": "sentinel"})
         while True:
             event = ws.receive_json()

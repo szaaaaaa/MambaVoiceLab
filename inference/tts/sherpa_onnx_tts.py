@@ -22,6 +22,7 @@ class SherpaOnnxTTS:
         *,
         use_int8: bool = False,
         num_threads: int = 8,
+        provider: str = "cpu",
         chunk_ms: int = 120,
         speed: float = 1.0,
     ) -> None:
@@ -44,7 +45,7 @@ class SherpaOnnxTTS:
                     lexicon=str(self.model_dir / "lexicon.txt"),
                     tokens=str(self.model_dir / "tokens.txt"),
                 ),
-                provider="cpu",
+                provider=provider,
                 num_threads=num_threads,
             ),
             rule_fsts=rule_fsts,
@@ -57,6 +58,7 @@ class SherpaOnnxTTS:
         self.sample_rate: int = int(self._tts.sample_rate)
         self.chunk_samples: int = int(self.sample_rate * chunk_ms / 1000)
         self.speed = speed
+        self.provider = provider
         self.model_file = model_file
 
     def generate_pcm16(self, text: str, *, speaker_id: int = 0) -> np.ndarray:
@@ -71,12 +73,13 @@ class SherpaOnnxTTS:
         base_char_start: int = 0,
         speaker_profile: str = "default",
         cancel_event: asyncio.Event | None = None,
+        prepared_pcm: np.ndarray | None = None,
     ) -> AsyncIterator[TTSChunk]:
         cleaned = text.strip()
         if not cleaned:
             return
         t0 = time.perf_counter()
-        wav = await asyncio.to_thread(self.generate_pcm16, cleaned)
+        wav = prepared_pcm if prepared_pcm is not None else await asyncio.to_thread(self.generate_pcm16, cleaned)
 
         async for chunk in chunk_pcm16(
             wav, self.sample_rate, self.chunk_samples, len(cleaned), base_char_start, t0, cancel_event,

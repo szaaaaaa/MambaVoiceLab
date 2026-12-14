@@ -104,8 +104,11 @@ const ZH_INTERRUPT_PREFIX = /^(?:别说了|先别说|闭嘴|等等|等一下|改
 const ZH_YIELD = /^(?:[嗯啊哦哼对]|好的?|明白了?|就是这样)*(?:你?(?:继续[说讲]?|接着[说讲])|你[说讲])?(?:我(?:在听|听着))?$/u;
 // Keep the hesitation vocabulary in sync with inference/server.py.
 const ZH_HOLD_SUFFIXES = ["那个", "然后", "就是", "但是", "因为", "所以", "如果", "或者", "嗯", "呃",
-  "比如说", "例如", "改成", "改为", "请帮我", "麻烦帮我"];
-const ZH_REQUEST_PREFIX = new Set(["请问", "我想问一下", "我想知道", "能不能帮我"]);
+  "比如说", "例如", "改成", "改为", "请帮我", "麻烦帮我",
+  "也就是说", "我的意思是", "我说的是", "这个是", "那个是", "然后再", "再从"];
+const ZH_REQUEST_PREFIX = new Set(["请问", "我想问一下", "我想知道", "能不能帮我",
+  "那么", "我想", "我觉得", "我认为", "在从", "从", "帮我"]);
+const ZH_TIME_CLAUSE = /(?:^|[，,。！？!?]|我的意思是)\s*当[^，,。！？!?]+(?:之后|以后|的时候)$/u;
 
 const HOLD_TRAILING_WORDS = new Set([
   "um",
@@ -140,7 +143,7 @@ function looksIncompleteHold(transcript: string): boolean {
   if (/(\.\.\.|…|[,，、\-—])$/.test(trimmed)) return true;
   const norm = normalizeText(trimmed);
   const last = norm.split(" ").at(-1);
-  return ZH_REQUEST_PREFIX.has(norm) || ZH_HOLD_SUFFIXES.some((suffix) => norm.endsWith(suffix))
+  return ZH_REQUEST_PREFIX.has(norm) || ZH_HOLD_SUFFIXES.some((suffix) => norm.endsWith(suffix)) || ZH_TIME_CLAUSE.test(norm)
     || (last !== undefined && HOLD_TRAILING_WORDS.has(last));
 }
 
@@ -168,7 +171,7 @@ export class HybridTurnManager {
   private readonly interruptionThreshold: number;
   private readonly backchannelThreshold: number;
   private readonly backchannelMaxDurationMs: number;
-  private readonly conservativeSilenceTimeoutMs: number;
+  private readonly conservativeSilenceTimeoutMs?: number;
   private readonly fixedSilenceMs: number;
   private readonly minSpeechForInterruptMs: number;
 
@@ -178,7 +181,7 @@ export class HybridTurnManager {
     this.interruptionThreshold = config.interruptionThreshold ?? 0.68;
     this.backchannelThreshold = config.backchannelThreshold ?? 0.6;
     this.backchannelMaxDurationMs = config.backchannelMaxDurationMs ?? 600;
-    this.conservativeSilenceTimeoutMs = config.conservativeSilenceTimeoutMs ?? 1100;
+    this.conservativeSilenceTimeoutMs = config.conservativeSilenceTimeoutMs;
     this.fixedSilenceMs = config.fixedSilenceMs ?? 700;
     this.minSpeechForInterruptMs = config.minSpeechForInterruptMs ?? 180;
   }
@@ -348,7 +351,9 @@ export class HybridTurnManager {
     const incomplete = looksIncompleteHold(obs.transcript);
 
     // Conservative silence timeout fallback prevents indefinite waiting (FR-20).
-    if (obs.silenceDurationMs >= this.conservativeSilenceTimeoutMs) {
+    const unfinishedChinese = incomplete && this.strategy === "hybrid" && /\p{Script=Han}/u.test(norm);
+    const timeout = this.conservativeSilenceTimeoutMs ?? (unfinishedChinese ? 1500 : 1100);
+    if (obs.silenceDurationMs >= timeout) {
       return {
         event: "EOT",
         confidence: 0.75,

@@ -39,6 +39,7 @@ turn_manager:
   backchannel_max_duration_ms: 600
   normal_silence_timeout_ms: 600
   conservative_silence_timeout_ms: 1100
+  incomplete_silence_timeout_ms: 1500 # Hybrid, unfinished Chinese clauses only
   speculative_generation_enabled: false
 
 tts:

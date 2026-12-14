@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { localDialogue, llamaCompletion } from "../../packages/pi-voice/src/local-dialogue.js";
+import { gpuLayers } from "../../packages/pi-voice/src/local.js";
 import {
   createEvent,
   type EventEnvelope,
@@ -11,6 +13,148 @@ import {
   type PiExtensionContext,
   type VoiceTransport,
 } from "@voice-agent/pi-voice";
+
+describe("local duplex", () => {
+  it("prepares once, then releases buffered and live deltas only on exact confirmation", async () => {
+    const transport = new FakeVoiceTransport();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const generate = vi.fn(async (_: string, _signal: AbortSignal, delta?: (text: string) => void) => {
+      delta?.("这是准备好的首句。");
+      await gate;
+      delta?.("这是剩下的回答。");
+    });
+    const fail = vi.fn();
+    const chat = localDialogue({ transport }, generate, () => {}, fail);
+    await chat.start();
+    expect(transport.sent[0]?.payload).toMatchObject({ prepare_first_clause: true });
+    const text = "请解释这个问题。";
+    const spoken = () => transport.sent.filter(e => e.type === "tts.synthesize").map(e => e.payload);
+    transport.emitIncoming("vad.start", "s", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 0 });
+    transport.emitIncoming("asr.preview", "s", { text, preview_id: "p" });
+    expect(transport.sent.find(e => e.type === "tts.prepare")?.payload).toEqual({ text: "这是准备好的首句。", preview_id: "p" });
+    expect(spoken()).toHaveLength(0);
+    transport.emitIncoming("asr.final", "s", { text, audio_start_pts_ms: 0, audio_end_pts_ms: 800, compute_ms: 5 });
+    expect(spoken()).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(spoken()).toHaveLength(2));
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(fail).not.toHaveBeenCalled();
+    chat.stop();
+  });
+
+  it.each(["resume", "revision", "error", "stop"])("discards the speculative answer on %s", async (reason) => {
+    const transport = new FakeVoiceTransport();
+    const fail = vi.fn();
+    const signals: AbortSignal[] = [];
+    const chat = localDialogue({ transport }, async (_, signal, delta) => {
+      signals.push(signal);
+      if (signals.length === 1 && reason === "error") throw new Error("preview unavailable");
+      delta?.(signals.length === 1 ? "首个草稿不能播放。" : "这是重新生成的回答。");
+    }, () => {}, fail);
+    await chat.start();
+    transport.emitIncoming("vad.start", "s", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 0 });
+    transport.emitIncoming("asr.preview", "s", { text: "把日期改到十二号", preview_id: "old" });
+    if (reason === "resume") transport.emitIncoming("asr.preview", "s", { text: "", preview_id: "" });
+    if (reason === "error") await vi.waitFor(() => expect(signals[0]?.aborted).toBe(true));
+    if (reason === "stop") chat.stop();
+    transport.emitIncoming("asr.final", "s", {
+      text: reason === "revision" ? "把日期改到二十号" : "把日期改到十二号",
+      audio_start_pts_ms: 0, audio_end_pts_ms: 900, compute_ms: 1,
+    });
+    await Promise.resolve();
+    expect(signals[0]?.aborted).toBe(true);
+    const spoken = transport.sent.filter(e => e.type === "tts.synthesize");
+    expect(spoken).toHaveLength(reason === "stop" ? 0 : 1);
+    if (spoken.length) expect(spoken[0]?.payload).toMatchObject({ text: "这是重新生成的回答。" });
+    expect(fail).not.toHaveBeenCalled();
+    chat.stop();
+  });
+
+  it("keeps VRAM headroom and honors the selected compute budget", () => {
+    expect(gpuLayers("auto", 6800, 3)).toBe(99);
+    expect(gpuLayers("auto", 4000, 20)).toBe(8);
+    expect(gpuLayers("low", 6800, 3)).toBe(8);
+    expect(gpuLayers("low", 1200, 30)).toBe(0);
+    expect(gpuLayers("auto", 6800, 80)).toBe(0);
+    expect(gpuLayers("auto", NaN, NaN)).toBe(0);
+    expect(gpuLayers("cpu", 6800, 3)).toBe(0);
+  });
+
+  it("only prefills repeated prefixes, replaces the hypothesis, streams and remembers audible text", async () => {
+    const transport = new FakeVoiceTransport();
+    const prompts: string[] = [];
+    const fail = vi.fn();
+    const chat = localDialogue({ transport, sessionId: "local", inputDevice: 32, outputDevice: 25 },
+      async (prompt, _signal, delta) => {
+        prompts.push(prompt);
+        delta?.("这是第一段回答。");
+        delta?.("这是后面的内容。");
+      }, () => {}, fail);
+    await chat.start();
+    expect(transport.sent[0]?.payload).toMatchObject({ asr_engine: "sensevoice", tts_engine: "melo", output_device: 25 });
+    const speak = (text: string) => transport.emitIncoming("asr.final", "local",
+      { text, audio_start_pts_ms: 0, audio_end_pts_ms: 1300, compute_ms: 10 });
+    transport.emitIncoming("vad.start", "local", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 300 });
+    for (const text of ["我今天要去北京", "我今天要去北京玩"]) {
+      transport.emitIncoming("asr.partial", "local", { text, audio_pts_ms: 860, stability: 0.9, compute_ms: 5 });
+    }
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatch(/我今天要去北京$/u);
+    expect(transport.sent.some(e => e.type === "tts.synthesize")).toBe(false);
+    speak("我今天要去上海。");
+    await Promise.resolve();
+    expect(prompts[1]).not.toContain("北京");
+    expect(prompts[1]).toContain("上海");
+    expect(transport.sent.some(e => e.type === "tts.synthesize")).toBe(true);
+    transport.emitIncoming("playback.cursor", "local", {
+      mode: "playing", played_char_index: 5, played_duration_ms: 450, generation_id: "g1", turn_id: "t1",
+    });
+    speak("嗯");
+    expect(prompts).toHaveLength(2);
+    speak("不对，改成杭州。");
+    expect(prompts[2]).toContain("这是第一段");
+    expect(prompts[2]).not.toContain("后面的内容");
+    expect(prompts[2]).toContain("杭州");
+    chat.stop();
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it("discards stale generation after stop and never submits it to speech", async () => {
+    const transport = new FakeVoiceTransport();
+    let cancelled = false;
+    const fail = vi.fn();
+    const chat = localDialogue({ transport }, async (_, signal, delta) => {
+      await Promise.resolve();
+      cancelled = signal.aborted;
+      delta?.("过期回答不能播报。");
+    }, () => {}, fail);
+    await chat.start();
+    transport.emitIncoming("asr.final", "local",
+      { text: "你叫什么名字", audio_start_pts_ms: 0, audio_end_pts_ms: 1000, compute_ms: 10 });
+    chat.stop();
+    await Promise.resolve();
+    expect(cancelled).toBe(true);
+    expect(transport.sent.some(e => e.type === "tts.synthesize")).toBe(false);
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it("uses loopback only, rejects HTTP errors and truncated streams", async () => {
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockResolvedValueOnce(new Response('data: {"content":"正在"}\n\n'));
+    try {
+      const generate = llamaCompletion(1234, "local");
+      await expect(generate("测试", new AbortController().signal)).rejects.toThrow("503");
+      await expect(generate("测试", new AbortController().signal, () => {})).rejects.toThrow("中断");
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[0]?.[0]).toBe("http://127.0.0.1:1234/completion");
+      expect(request.mock.calls[0]?.[1]?.redirect).toBe("error");
+      expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).n_predict).toBe(0);
+    } finally {
+      request.mockRestore();
+    }
+  });
+});
 
 class FakeVoiceTransport implements VoiceTransport {
   connected = false;

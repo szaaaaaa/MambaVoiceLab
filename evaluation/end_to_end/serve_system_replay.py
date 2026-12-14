@@ -31,7 +31,6 @@ async def serve(asr_engine, tts_engine, ready_path, config=None, language="zh", 
         VOICE_AGENT_ASR_ENGINE=asr_engine,
         VOICE_AGENT_DEFAULT_TTS_ENGINE=tts_engine,
         VOICE_AGENT_ASR_LANGUAGE=language,
-        VOICE_AGENT_SENSEVOICE_LANGUAGE="auto",
     )
     os.environ.pop("VOICE_AGENT_LOAD_MELO_TTS", None)
     from inference.runtime_manager import InferenceRuntimeManager

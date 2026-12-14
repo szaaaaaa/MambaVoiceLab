@@ -71,6 +71,8 @@ export interface PiVoiceControllerOptions {
   speakerProfile?: string;
   voiceApproveTools?: boolean;
   transport?: VoiceTransport;
+  onPartial?: (text: string) => void;
+  onPreview?: (text: string, prepare: (clause: string) => void) => void;
 }
 
 const DESTRUCTIVE_SHELL_PATTERNS = [
@@ -100,8 +102,14 @@ function resolveRepoRoot(): string {
 
 type VoicePrompt = { transcript: string; traceId?: string; at: number };
 
+export function speechBuffer() {
+  return new SentenceBuffer({ firstClauseMinChars: 6, sentenceMinChars: 22, skipWaitPreamble: true });
+}
+
 export class PiVoiceSessionController {
-  private readonly pi: PiExtensionAPI;
+  private readonly pi: Pick<PiExtensionAPI, "sendUserMessage">;
+  private readonly onPartial?: (text: string) => void;
+  private readonly onPreview?: PiVoiceControllerOptions["onPreview"];
   private readonly wsUrl: string;
   private readonly apiBase: string;
   private readonly autoSpawnBackend: boolean;
@@ -158,8 +166,10 @@ export class PiVoiceSessionController {
   private readonly inputDevice?: number;
   private readonly outputDevice?: number;
 
-  constructor(pi: PiExtensionAPI, options: PiVoiceControllerOptions = {}) {
+  constructor(pi: Pick<PiExtensionAPI, "sendUserMessage">, options: PiVoiceControllerOptions = {}) {
     this.pi = pi;
+    this.onPartial = options.onPartial;
+    this.onPreview = options.onPreview;
     const host = process.env.VOICE_AGENT_WS_HOST || "127.0.0.1";
     const port = process.env.VOICE_AGENT_WS_PORT || "8765";
     this.wsUrl = options.wsUrl ?? `ws://${host}:${port}/ws/v1/voice`;
@@ -176,7 +186,7 @@ export class PiVoiceSessionController {
 
     const sessionId = options.sessionId ?? `pi_voice_${Date.now().toString(36)}`;
     this.tracker = new GenerationTracker(sessionId);
-    this.sentenceBuffer = new SentenceBuffer({ firstClauseMinChars: 6, sentenceMinChars: 22, skipWaitPreamble: true });
+    this.sentenceBuffer = speechBuffer();
     this.inputDevice = options.inputDevice;
     this.outputDevice = options.outputDevice;
     this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid" });
@@ -785,6 +795,7 @@ export class PiVoiceSessionController {
     }
 
     if (event.type === "vad.start") {
+      this.onPartial?.("");
       const p = event.payload as EventPayloadMap["vad.start"];
       this.inSpeech = true;
       this.speechStartPtsMs = p.speech_start_pts_ms;
@@ -801,7 +812,17 @@ export class PiVoiceSessionController {
       return;
     }
 
+    if (event.type === "asr.preview") {
+      const { text, preview_id } = event.payload as EventPayloadMap["asr.preview"];
+      this.onPreview?.(text, (clause) => {
+        if (!this.enabled || !this.inSpeech || this.assistantSpeaking) return;
+        this.transport.sendEvent("tts.prepare", { sessionId: this.tracker.ids.sessionId }, { text: clause, preview_id });
+      });
+      return;
+    }
+
     if (event.type === "asr.partial") {
+      if (this.inSpeech) this.onPartial?.((event.payload as EventPayloadMap["asr.partial"]).text.trim());
       if (this.bargeIn === "final") return;
       if (!this.inSpeech || this.bargeInTriggeredForCurrentSpeech) return;
       const p = event.payload as EventPayloadMap["asr.partial"];
@@ -997,6 +1018,7 @@ export class PiVoiceSessionController {
         audio_mode: "local_device",
         output_device: this.outputDevice,
         latency_trace_version: 1,
+        ...(this.onPreview && { prepare_first_clause: true }),
         ...(this.playbackProfile && { playback_profile: this.playbackProfile }),
         turn_strategy: this.turnManager.getStrategy(),
         ...(this.asrEngine === undefined ? {} : { asr_engine: this.asrEngine }),

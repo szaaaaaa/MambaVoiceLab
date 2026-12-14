@@ -25,7 +25,7 @@ def test_record_missed_attempt_and_export_without_detection(monkeypatch, tmp_pat
 
     def stream(track, **kwargs):
         callbacks[track] = kwargs["callback"]
-        return SimpleNamespace(samplerate=kwargs["samplerate"], start=lambda: None, stop=lambda: None, close=lambda: None)
+        return SimpleNamespace(samplerate=kwargs["samplerate"], active=True, start=lambda: None, stop=lambda: None, close=lambda: None)
 
     monkeypatch.setattr(sd, "InputStream", lambda **kwargs: stream("input", **kwargs))
     monkeypatch.setattr(sd, "OutputStream", lambda **kwargs: stream("output", **kwargs))
