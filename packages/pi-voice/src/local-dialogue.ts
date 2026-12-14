@@ -3,11 +3,30 @@ import type { PiExtensionContext } from "./pi-host-types.js";
 import { PiVoiceSessionController, speechBuffer, type PiVoiceControllerOptions } from "./voice-session.js";
 
 const system = "你是中文语音伙伴。用一两句自然口语回答。第一句不超过十二个字，直接说重点。常见技术词按正常含义回答，只有明显听错且不懂的词才请对方重说，别编造。不要列表、表情、舞台动作或思考过程。你不能联网或操作电脑。";
-function message(role: string, text: string, close = true) {
-  return "<|im_start|>" + role + "\n" + text.replaceAll("<|", "＜|") + (close ? "<|im_end|>\n" : "");
-}
+export type LocalArchitecture = "standard" | "qwen" | "ling" | "qwen4";
+export const localModels = {
+  standard: "Qwen3-4B-Instruct-2507", qwen: "Qwen3-4B-Instruct-2507",
+  ling: "Ling-3.0-tiny", qwen4: "Qwen4-35B-A3B",
+} as const;
 
-function promptFor(turns: readonly ConversationTurnRecord[], text: string, partial: boolean) {
+export function promptFor(turns: readonly ConversationTurnRecord[], text: string, partial: boolean,
+                          architecture: LocalArchitecture = "standard") {
+  const ling = architecture === "ling";
+  const qwen4 = architecture === "qwen4";
+  function message(role: "user" | "assistant" | "system", content: string, close = true) {
+    const escaped = content.replaceAll("<|", "＜|");
+    const suffix = role === "assistant" && (ling || qwen4) ? "<think></think>" : "";
+    if (ling) {
+      const name = role === "user" ? "HUMAN" : role.toUpperCase();
+      return "<role>" + name + "</role>" + (role === "assistant" ? "\n" : "") + suffix +
+        escaped.replaceAll("<role>", "＜role>") + (close ? "<|role_end|>" : "");
+    }
+    return "<|im_start|>" + role + "\n" + suffix + escaped + (close ? "<|im_end|>\n" : "");
+  }
+  const instruction = ling
+    ? "你只有对话能力，看不到用户设备或任何外部状态。若被要求查询、验证或执行操作，先如实说明自己无法操作或查看，绝不报告臆测的结果。遇到含义不确定的缩写或疑似语音误识别，请直接问用户指的是什么，不猜测全称或用途。\n" + system + "\ndetailed thinking off"
+    : system;
+  const head = (qwen4 ? message("system", "Reasoning effort is set to off.") : "") + message("system", instruction);
   const current = message("user", text.slice(-750), !partial);
   let history = "";
   // UTF-8 bytes bound the number of byte-level tokens even with mixed languages.
@@ -20,18 +39,19 @@ function promptFor(turns: readonly ConversationTurnRecord[], text: string, parti
     if (remaining < 0) break;
     history = pair + history;
   }
-  return message("system", system) + history + current + (partial ? "" : message("assistant", "", false));
+  return head + history + current + (partial ? "" : message("assistant", "", false));
 }
 
-export function llamaCompletion(port: number, key: string) {
+export function llamaCompletion(port: number, key: string, architecture: LocalArchitecture = "standard") {
+  const stop = architecture === "ling" ? ["<|role_end|>", "<role>"] : ["<|im_end|>", "<|im_start|>"];
   return async (prompt: string, signal: AbortSignal, delta?: (text: string) => void, timeoutMs = delta ? 30000 : 3000) => {
     const response = await fetch("http://127.0.0.1:" + port + "/completion", {
       method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
       body: JSON.stringify({ prompt, id_slot: 0, cache_prompt: true, stream: !!delta,
-        n_predict: delta ? 144 : 0, temperature: 0.55, stop: ["<|im_end|>", "<|im_start|>"] }),
+        n_predict: delta ? 144 : 0, temperature: 0.55, stop }),
     });
-    if (!response.ok || !response.body) throw new Error("本地 Qwen 请求失败，HTTP " + response.status);
+    if (!response.ok || !response.body) throw new Error("本地对话请求失败，HTTP " + response.status);
     if (!delta) {
       await response.arrayBuffer();
       return;
@@ -42,7 +62,7 @@ export function llamaCompletion(port: number, key: string) {
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) throw new Error("本地 Qwen 响应中断");
+        if (done) throw new Error("本地对话响应中断");
         buffer += value;
         const lines = buffer.split("\n");
         buffer = lines.pop()!;
@@ -50,13 +70,13 @@ export function llamaCompletion(port: number, key: string) {
           if (!line.startsWith("data:")) continue;
           const data = line.slice(5).trim();
           const chunk = data === "[DONE]" ? { stop: true } : JSON.parse(data);
-          if (chunk.error) throw new Error("本地 Qwen 生成失败");
+          if (chunk.error) throw new Error("本地对话生成失败");
           if (chunk.content) {
             delta(chunk.content);
             answered ||= !!chunk.content.trim();
           }
           if (chunk.stop) {
-            if (!answered) throw new Error("本地 Qwen 没有返回可播放文本");
+            if (!answered) throw new Error("本地对话没有返回可播放文本");
             return;
           }
         }
@@ -67,12 +87,13 @@ export function llamaCompletion(port: number, key: string) {
   };
 }
 
-export function warmDialogue(complete: ReturnType<typeof llamaCompletion>, signal: AbortSignal) {
-  return complete(promptFor([], "", true), signal, undefined, 30000);
+export function warmDialogue(complete: ReturnType<typeof llamaCompletion>, signal: AbortSignal, architecture?: LocalArchitecture) {
+  return complete(promptFor([], "", true, architecture), signal, undefined, 30000);
 }
 
 export function localDialogue(options: PiVoiceControllerOptions, complete: ReturnType<typeof llamaCompletion>,
-                              status: (s: string) => void, fail: (error: Error) => void) {
+                              status: (s: string) => void, fail: (error: Error) => void,
+                              architecture: LocalArchitecture = "standard") {
   let active: AbortController | undefined;
   let prefill: AbortController | undefined;
   let previous = "";
@@ -80,7 +101,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   let closed = false;
   let draft: ReturnType<typeof startDraft> | undefined;
   const ctx: PiExtensionContext = {
-    cwd: process.cwd(), hasUI: true, model: { provider: "local", id: "Qwen3-4B-Instruct-2507" },
+    cwd: process.cwd(), hasUI: true, model: { provider: "local", id: localModels[architecture] },
     isIdle: () => !active, abort: () => active?.abort(),
     ui: {
       confirm: async () => false,
@@ -107,7 +128,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
     cached = text.slice(0, n);
     const work = prefill = new AbortController();
     // Cache only. An unconfirmed ASR hypothesis must never generate speech or enter history.
-    void complete(promptFor(controller.history.getTurns(), cached, true), work.signal)
+    void complete(promptFor(controller.history.getTurns(), cached, true, architecture), work.signal)
       .catch(() => { cached = ""; }).finally(() => { if (prefill === work) prefill = undefined; });
   }
   function discardDraft() {
@@ -116,7 +137,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   }
 
   function startDraft(text: string, prepare: (clause: string) => void) {
-    const prompt = promptFor(controller.history.getTurns(), text, false);
+    const prompt = promptFor(controller.history.getTurns(), text, false, architecture);
     const work = new AbortController();
     const buffer = speechBuffer();
     const deltas: string[] = [];
@@ -154,7 +175,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   async function reply(text: string, steer: boolean) {
     prefill?.abort();
     active?.abort();
-    const prompt = promptFor(controller.history.getTurns(), text, false);
+    const prompt = promptFor(controller.history.getTurns(), text, false, architecture);
     // Compare both the complete transcript and playback-aware history. A similar
     // transcript can reverse a request or change a number.
     const hit = draft?.text === text && draft.prompt === prompt && !draft.work.signal.aborted ? draft : undefined;
