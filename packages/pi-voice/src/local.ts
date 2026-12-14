@@ -197,6 +197,7 @@ export async function runLocalVoice(opts: LocalVoiceOptions) {
       VOICE_AGENT_LOCAL_MELO_CUDA: !trt && useCuda && gpuSpeech ? "1" : "0",
       VOICE_AGENT_LOCAL_QWEN_TTS: trt ? "1" : "0",
       VOICE_AGENT_SHARED_TALKER: qwenSpeech ? "1" : "0",
+      VOICE_AGENT_TRIM_FOLLOWUP: architecture === "qwen4" ? "1" : "0",
       ...(qwenSpeech && { VOICE_AGENT_QWEN_ASR_DEVICE: asrDevice }),
       VOICE_AGENT_SENSEVOICE_INT8: "1", VOICE_AGENT_ASR_ENGINE: asrEngine, VOICE_AGENT_DEFAULT_TTS_ENGINE: localTts,
     });

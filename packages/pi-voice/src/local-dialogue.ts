@@ -1,5 +1,6 @@
 import type { ConversationTurnRecord } from "../../interaction/playback-state.js";
 import type { PiExtensionContext } from "./pi-host-types.js";
+import { SentenceBuffer } from "@voice-agent/speech";
 import { PiVoiceSessionController, speechBuffer, type PiVoiceControllerOptions } from "./voice-session.js";
 
 const system = "你是中文语音伙伴。用一两句自然口语回答。第一句不超过十二个字，直接说重点。常见技术词按正常含义回答，只有明显听错且不懂的词才请对方重说，别编造。不要列表、表情、舞台动作或思考过程。你不能联网或操作电脑。";
@@ -91,12 +92,28 @@ export function warmDialogue(complete: ReturnType<typeof llamaCompletion>, signa
   return complete(promptFor([], "", true, architecture), signal, undefined, 30000);
 }
 
+// Only schedule work here. Adoption still requires the exact transcript and history.
+function stableEnding(previous: string, text: string) {
+  if (!/[。！？]$/u.test(text)) return false;
+  const prefix = previous.replace(/[\s。！？]+/gu, "");
+  const current = text.replace(/[\s。！？]+/gu, "");
+  if (prefix.length < 6 || !current.startsWith(prefix)) return false;
+  const tail = current.slice(prefix.length);
+  return /^\p{Script=Han}{2,6}$/u.test(tail)
+    && !/(?:的|和|在|上|要|把|给|到|了再|以后|一下|因为|如果|但是|然后|或者)$/u.test(tail);
+}
+
 export function localDialogue(options: PiVoiceControllerOptions, complete: ReturnType<typeof llamaCompletion>,
                               status: (s: string) => void, fail: (error: Error) => void,
                               architecture: LocalArchitecture = "standard") {
+  // Speculative and committed speech must emit identical first segments.
+  const createSpeechBuffer = architecture === "qwen4"
+    ? () => new SentenceBuffer({ firstClauseMinChars: 5, secondClauseMinChars: 10, sentenceMinChars: 22, skipWaitPreamble: true })
+    : speechBuffer;
   let active: AbortController | undefined;
   let prefill: AbortController | undefined;
   let previous = "";
+  let triedEarly = false;
   let cached = "";
   let closed = false;
   let draft: ReturnType<typeof startDraft> | undefined;
@@ -117,10 +134,20 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   function partial(text: string) {
     if (!text) {
       discardDraft();
+      triedEarly = false;
       previous = cached = "";
       return;
     }
-    if (active || prefill || closed || draft) return;
+    if (active || closed || draft?.hasPreview || draft?.text === text) return;
+    if (draft) discardDraft();
+    if (prefill) return;
+    // Bound speculative work on the single llama slot to one early try per utterance.
+    if (architecture === "qwen4" && !triedEarly && stableEnding(previous, text)) {
+      triedEarly = true;
+      previous = text;
+      draft = startDraft(text);
+      return;
+    }
     let n = 0;
     while (n < text.length && text[n] === previous[n]) n++;
     previous = text;
@@ -136,15 +163,20 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
     draft = undefined;
   }
 
-  function startDraft(text: string, prepare: (clause: string) => void) {
+  function startDraft(text: string, prepare?: (clause: string) => void) {
     const prompt = promptFor(controller.history.getTurns(), text, false, architecture);
     const work = new AbortController();
-    const buffer = speechBuffer();
+    const buffer = createSpeechBuffer();
     const deltas: string[] = [];
     let sent = false;
+    let pending: string | undefined;
     let deliver: ((delta: string) => void) | undefined;
     function first(clause?: string) {
       if (!clause || sent || deliver || work.signal.aborted) return;
+      if (!prepare) {
+        pending ??= clause;
+        return;
+      }
       sent = true;
       prepare(clause);
     }
@@ -152,20 +184,33 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
       if (work.signal.aborted) return;
       if (deliver) return deliver(delta);
       deltas.push(delta);
-      if (!sent) first(buffer.pushDelta(delta)[0]?.text);
+      if (!sent && !pending) first(buffer.pushDelta(delta)[0]?.text);
     }).then(() => first(buffer.flush()[0]?.text)).catch((error: unknown) => {
       // A failed preview must not prevent the normal final request.
       if (deliver) throw error;
       work.abort();
     });
-    return { work, prompt, text, commit(send: (delta: string) => void) {
-      deliver = send;
-      for (const delta of deltas) send(delta);
-      return done;
-    } };
+    return {
+      work, prompt, text,
+      get hasPreview() { return !!prepare; },
+      attach(callback: (clause: string) => void) {
+        prepare = callback;
+        first(pending);
+      },
+      commit(send: (delta: string) => void) {
+        deliver = send;
+        for (const delta of deltas) send(delta);
+        return done;
+      },
+    };
   }
 
   function preview(text: string, prepare: (clause: string) => void) {
+    if (text && !closed && !active && draft?.text === text && !draft.hasPreview && !draft.work.signal.aborted &&
+        draft.prompt === promptFor(controller.history.getTurns(), text, false, architecture)) {
+      draft.attach(prepare);
+      return;
+    }
     discardDraft();
     if (!text || active || closed) return;
     prefill?.abort();
@@ -178,7 +223,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
     const prompt = promptFor(controller.history.getTurns(), text, false, architecture);
     // Compare both the complete transcript and playback-aware history. A similar
     // transcript can reverse a request or change a number.
-    const hit = draft?.text === text && draft.prompt === prompt && !draft.work.signal.aborted ? draft : undefined;
+    const hit = draft?.hasPreview && draft.text === text && draft.prompt === prompt && !draft.work.signal.aborted ? draft : undefined;
     if (!hit) discardDraft();
     draft = undefined;
     const work = active = hit?.work ?? new AbortController();
@@ -207,7 +252,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   const controller = new PiVoiceSessionController({
     sendUserMessage: (text, opts) => { void reply(text, opts?.deliverAs === "steer"); },
   }, { ...options, autoSpawnBackend: false, asrEngine: options.asrEngine ?? "sensevoice", ttsEngine: options.ttsEngine ?? "melo",
-    turnStrategy: "hybrid", bargeIn: "partial", onPartial: partial, onPreview: preview });
+    turnStrategy: "hybrid", bargeIn: "partial", createSpeechBuffer, onPartial: partial, onPreview: preview });
   return {
     start: () => controller.enable(ctx, "handsfree"),
     stop() {

@@ -71,6 +71,7 @@ export interface PiVoiceControllerOptions {
   speakerProfile?: string;
   voiceApproveTools?: boolean;
   transport?: VoiceTransport;
+  createSpeechBuffer?: () => SentenceBuffer;
   onPartial?: (text: string) => void;
   onPreview?: (text: string, prepare: (clause: string) => void) => void;
   onTranscript?: (turn: { id: string; user: string; assistant: string; interrupted: boolean }) => void;
@@ -189,7 +190,7 @@ export class PiVoiceSessionController {
 
     const sessionId = options.sessionId ?? `pi_voice_${Date.now().toString(36)}`;
     this.tracker = new GenerationTracker(sessionId);
-    this.sentenceBuffer = speechBuffer();
+    this.sentenceBuffer = (options.createSpeechBuffer ?? speechBuffer)();
     this.inputDevice = options.inputDevice;
     this.outputDevice = options.outputDevice;
     this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid" });

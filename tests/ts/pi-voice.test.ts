@@ -16,6 +16,66 @@ import {
 } from "@voice-agent/pi-voice";
 
 describe("local duplex", () => {
+  it.each(["confirmed", "corrected", "no preview", "failed", "stop"])("isolates the Qwen4 early draft when %s", async reason => {
+    const transport = new FakeVoiceTransport();
+    const fail = vi.fn(), onTranscript = vi.fn();
+    const signals: AbortSignal[] = [];
+    const chat = localDialogue({ transport, asrEngine: "qwen3_gguf", ttsEngine: "qwen3_trt", onTranscript },
+      async (_, signal, delta) => {
+        if (!delta) return;
+        signals.push(signal);
+        if (reason === "failed" && signals.length === 1) throw Error("no draft");
+        delta(signals.length === 1 ? "我看不到设备。" : "请告诉我型号。");
+      }, () => {}, fail, "qwen4");
+    await chat.start();
+    const text = "请告诉我这个电脑的显卡型号。";
+    const final = reason === "corrected" ? "请告诉我这个电脑的主板型号。" : text;
+    transport.emitIncoming("vad.start", "s", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 0 });
+    for (const value of ["请告诉我这个电脑的。", text, text]) {
+      transport.emitIncoming("asr.partial", "s", { text: value, audio_pts_ms: 1000, stability: 0.8, compute_ms: 5 });
+    }
+    expect(signals).toHaveLength(1);
+    if (reason === "failed") await vi.waitFor(() => expect(signals[0]?.aborted).toBe(true));
+    expect(transport.sent.some(e => e.type.startsWith("tts."))).toBe(false);
+    if (reason === "stop") chat.stop();
+    if (reason !== "no preview") transport.emitIncoming("asr.preview", "s", { text, preview_id: "pending" });
+    if (reason === "confirmed") {
+      expect(transport.sent.filter(e => e.type === "tts.prepare").map(e => e.payload))
+        .toEqual([{ text: "我看不到设备。", preview_id: "pending" }]);
+    }
+    expect(onTranscript).not.toHaveBeenCalled();
+    transport.emitIncoming("asr.final", "s", { text: final, audio_start_pts_ms: 0, audio_end_pts_ms: 1500, compute_ms: 2 });
+    await Promise.resolve();
+    const spoken = transport.sent.filter(e => e.type === "tts.synthesize");
+    expect(spoken).toHaveLength(reason === "stop" ? 0 : 1);
+    if (spoken.length) expect(spoken[0]?.payload).toMatchObject({ text: reason === "confirmed" ? "我看不到设备。" : "请告诉我型号。" });
+    if (reason !== "confirmed") expect(signals[0]?.aborted).toBe(true);
+    expect(fail).not.toHaveBeenCalled();
+    chat.stop();
+  });
+
+  it("prepares the same short Qwen4 answer it commits and queues a follow-up clause", async () => {
+    const transport = new FakeVoiceTransport();
+    const fail = vi.fn();
+    const chat = localDialogue({ transport, asrEngine: "qwen3_gguf", ttsEngine: "qwen3_trt" },
+      async (_, _signal, delta) => {
+        delta?.("还不确定。");
+        delta?.("你用的是哪一种显卡，");
+        delta?.("有多少显存？");
+      }, () => {}, fail, "qwen4");
+    await chat.start();
+    const text = "我的电脑能用吗？";
+    transport.emitIncoming("vad.start", "s", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 0 });
+    transport.emitIncoming("asr.preview", "s", { text, preview_id: "p" });
+    expect(transport.sent.find(e => e.type === "tts.prepare")?.payload).toMatchObject({ text: "还不确定。" });
+    expect(transport.sent.some(e => e.type === "tts.synthesize")).toBe(false);
+    transport.emitIncoming("asr.final", "s", { text, audio_start_pts_ms: 0, audio_end_pts_ms: 800, compute_ms: 5 });
+    await vi.waitFor(() => expect(transport.sent.filter(e => e.type === "tts.synthesize").map(e => e.payload))
+      .toMatchObject([{ text: "还不确定。" }, { text: "你用的是哪一种显卡，" }, { text: "有多少显存？" }]));
+    expect(fail).not.toHaveBeenCalled();
+    chat.stop();
+  });
+
   it("keeps the tested MoE profiles separate from the default runtime", () => {
     for (const [name, free, layers] of [["ling", 4800, 99], ["qwen4", 6000, 40]] as const) {
       expect(localCompute("auto", free, 3, "qwen3_trt", name).layers).toBe(layers);

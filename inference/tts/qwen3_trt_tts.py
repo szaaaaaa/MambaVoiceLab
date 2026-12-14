@@ -121,6 +121,7 @@ class Qwen3TensorRTTTS:
 
         shared_gpu = os.getenv("VOICE_AGENT_LOCAL_QWEN_TTS") == "1"
         self.shared_talker = shared_gpu and os.getenv("VOICE_AGENT_SHARED_TALKER") == "1"
+        self.trim_followup = self.shared_talker and os.getenv("VOICE_AGENT_TRIM_FOLLOWUP") == "1"
         self._prompt: torch.Tensor | None = None
         self._qwen = Qwen3TTSModel.from_pretrained(
             self.model_dir,
@@ -514,7 +515,7 @@ class Qwen3TensorRTTTS:
                         if audio is None or (cancel_event is not None and cancel_event.is_set()):
                             break
                         wav_f32, sr = audio
-                        if self.shared_gpu and chunk_idx == 0 and base_char_start == 0:
+                        if self.shared_gpu and chunk_idx == 0 and (base_char_start == 0 or self.trim_followup):
                             # Ignore isolated codec spikes. Keep the quiet lead-in and enough
                             # queued audio for the next decode even if the first packet is silent.
                             onset = np.flatnonzero(np.abs(wav_f32) >= 0.003)
@@ -522,7 +523,8 @@ class Qwen3TensorRTTTS:
                                 sustained = np.flatnonzero(onset[3:] - onset[:-3] <= sr // 200)
                                 onset = onset[sustained] if sustained.size else np.array([wav_f32.size])
                             if onset.size:
-                                trim = min(onset[0] - int(sr * 0.06), wav_f32.size - int(sr * 0.33))
+                                lead = 0.06 if base_char_start == 0 else 0.10
+                                trim = min(onset[0] - int(sr * lead), wav_f32.size - int(sr * 0.33))
                                 wav_f32 = wav_f32[max(0, trim):]
                         pcm16 = np.clip(wav_f32 * 32767.0, -32768, 32767).astype("<i2")
                         yield TTSChunk(

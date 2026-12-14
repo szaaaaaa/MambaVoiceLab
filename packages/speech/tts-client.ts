@@ -12,6 +12,7 @@ export interface SentenceSegment {
 
 export interface SentenceBufferConfig {
   firstClauseMinChars?: number;
+  secondClauseMinChars?: number;
   sentenceMinChars?: number;
   maxBufferChars?: number;
   skipWaitPreamble?: boolean;
@@ -164,8 +165,10 @@ export class SentenceBuffer {
 
     while (this.speakablePending.trim().length > 0) {
       const isFirst = this.sentenceIndex === 0;
-      const minChars = isFirst ? this.firstClauseMinChars : this.sentenceMinChars;
-      const boundaryRegex = isFirst ? /[.!?。！？,，;:；：\n]/ : /[.!?。！？\n]/;
+      // If the opening is short, queue the next Chinese clause before playback catches up.
+      const follow = this.sentenceIndex === 1 && this.emittedChars <= 11 ? this.config.secondClauseMinChars : undefined;
+      const minChars = isFirst ? this.firstClauseMinChars : follow ?? this.sentenceMinChars;
+      const boundaryRegex = isFirst ? /[.!?。！？,，;:；：\n]/ : follow ? /[!?。！？，；：\n]/ : /[.!?。！？\n]/;
 
       let cutIdx = -1;
       if (this.speakablePending.length >= minChars) {

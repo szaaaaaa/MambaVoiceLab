@@ -146,6 +146,38 @@ def test_mic_consumer_reports_failed_worker(monkeypatch):
         assert event["payload"]["code"] == "LOCAL_QWEN_INPUT_FAILED"
 
 
+@pytest.mark.parametrize("enabled, start, offset, expected", [
+    (False, 8, 350, 0), (True, 8, 350, 250), (True, 8, 40, 0),
+    (True, 8, 800, 550), (True, 0, 350, 290),
+])
+def test_shared_followup_only_trims_initial_silence(enabled, start, offset, expected):
+    pytest.importorskip("tensorrt")
+    import asyncio
+    from inference.tts.qwen3_trt_tts import Qwen3TensorRTTTS
+
+    engine = object.__new__(Qwen3TensorRTTTS)
+    engine.shared_gpu = engine.shared_talker = True
+    engine.trim_followup = enabled
+    engine._streaming_lock = asyncio.Lock()
+    packet = np.zeros(880, dtype=np.float32)
+    packet[20] = 0.004  # An isolated noise spike must not become the onset.
+    packet[offset:] = 0.2
+
+    def packets(*args, **kwargs):
+        yield packet, 1000
+        yield packet, 1000
+
+    engine.generate_custom_voice_streaming = packets
+
+    async def collect():
+        return [c async for c in engine.synthesize_stream("测试。", base_char_start=start)]
+
+    chunks = asyncio.run(collect())
+    assert [len(c.pcm16) for c in chunks] == [880 - expected, 880]
+    np.testing.assert_array_equal(chunks[0].pcm16, chunks[1].pcm16[expected:])
+    assert all(c.char_start == start and c.char_end == start + 3 for c in chunks)
+
+
 def test_shared_talker_reuses_only_matching_prompt_positions():
     pytest.importorskip("tensorrt")
     import torch
