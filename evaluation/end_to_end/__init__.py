@@ -1,7 +1,7 @@
 """VoiceAgent module package."""
 
 REPLAY_PROTOCOL = "pi-local-software-realtime-v3"
-REPLAY_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice", "x_asr")
+REPLAY_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice", "x_asr", "qwen3_gguf")
 REPLAY_TTS_ENGINES = ("melo", "qwen3", "cosyvoice3", "qwen3_trt")
 ACCEPTANCE_CLUSTER_BY = {"cross-speaker": "speaker_id", "personal-session": "session_id"}
 CLUSTER_BY = ("auto", "speaker_id", "session_id", "text_group_id")

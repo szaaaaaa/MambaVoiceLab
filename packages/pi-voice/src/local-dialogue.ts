@@ -185,7 +185,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   }
   const controller = new PiVoiceSessionController({
     sendUserMessage: (text, opts) => { void reply(text, opts?.deliverAs === "steer"); },
-  }, { ...options, autoSpawnBackend: false, asrEngine: "sensevoice", ttsEngine: options.ttsEngine ?? "melo",
+  }, { ...options, autoSpawnBackend: false, asrEngine: options.asrEngine ?? "sensevoice", ttsEngine: options.ttsEngine ?? "melo",
     turnStrategy: "hybrid", bargeIn: "partial", onPartial: partial, onPreview: preview });
   return {
     start: () => controller.enable(ctx, "handsfree"),

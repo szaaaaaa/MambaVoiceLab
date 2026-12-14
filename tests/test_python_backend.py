@@ -529,6 +529,7 @@ def test_multi_asr_engine_dispatch_and_runtime_hot_swap(monkeypatch: pytest.Monk
 
     for engine, expected_cid in (
         ("qwen3_asr", "asr-qwen3-0.6b"),
+        ("qwen3_gguf", "asr-qwen3-gguf-q4"),
         ("whisper_turbo", "asr-whisper-large-v3-turbo"),
         ("sensevoice", "asr-sensevoice-onnx"),
         ("whisper_base", "asr-base-default"),

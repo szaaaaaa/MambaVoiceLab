@@ -16,7 +16,23 @@ import {
 } from "@voice-agent/pi-voice";
 
 describe("local duplex", () => {
+  it("requests the independent Q4 backend and prepared audio in all-Qwen calls", async () => {
+    const transport = new FakeVoiceTransport();
+    const chat = localDialogue({ transport, asrEngine: "qwen3_gguf", ttsEngine: "qwen3_trt" },
+      async () => {}, () => {}, vi.fn());
+    await chat.start();
+    expect(transport.sent[0]?.payload).toMatchObject({
+      asr_engine: "qwen3_gguf", tts_engine: "qwen3_trt", prepare_first_clause: true,
+    });
+    chat.stop();
+  });
+
   it("reserves GPU capacity for Qwen3-TTS and rejects incompatible selections", () => {
+    expect(localCompute("auto", 6200, 4, "qwen3_trt", "qwen").layers).toBe(24);
+    expect(localCompute("auto", 6199, 4, "qwen3_trt", "qwen").layers).toBe(20);
+    expect(localCompute("auto", 6200, 45, "qwen3_trt", "qwen").layers).toBe(8);
+    expect(localCompute("low", 6500, 4, "qwen3_trt", "qwen").layers).toBe(8);
+    expect(() => localCompute("cpu", 6500, 4, "melo", "qwen")).toThrow(/独显/);
     expect(localCompute("auto", 6600, 4, "qwen3_trt").layers).toBe(32);
     expect(localCompute("auto", 5600, 4, "qwen3_trt").layers).toBe(20);
     expect(localCompute("low", 6700, 4, "qwen3_trt").layers).toBe(8);
@@ -26,7 +42,7 @@ describe("local duplex", () => {
     expect(() => localCompute("auto", 6600, 70, "qwen3_trt")).toThrow(/独显/);
   });
 
-  it("never voices a stale preview from the speculative replay rejection cases", async () => {
+  it.each(["sensevoice", "qwen3_gguf"] as const)("never voices a stale preview from the speculative replay rejection cases (%s)", async (asrEngine) => {
     const fixture = new URL("../../evaluation/end_to_end/speculative_cases.tsv", import.meta.url);
     const cases = readFileSync(fixture, "utf8").trimEnd().split(/\r?\n/).map(line => line.split("\t"))
       .filter(row => row[5] === "discard");
@@ -35,7 +51,7 @@ describe("local duplex", () => {
       const transport = new FakeVoiceTransport();
       let requests = 0;
       const fail = vi.fn();
-      const chat = localDialogue({ transport }, async (_, _signal, delta) => {
+      const chat = localDialogue({ transport, asrEngine, ttsEngine: "qwen3_trt" }, async (_, _signal, delta) => {
         delta?.(++requests === 1 ? "这是旧的回答。" : "确认后的新回答。");
       }, () => {}, fail);
       await chat.start();

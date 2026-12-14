@@ -44,6 +44,14 @@ class _TrtRunner:
         if self.engine is None:
             raise RuntimeError(f"Failed to deserialize TensorRT engine: {engine_path}")
         self.context = self.engine.create_execution_context()
+        self.graph: torch.cuda.CUDAGraph | None = None
+
+    def capture(self, stream: torch.cuda.Stream) -> None:
+        # All TensorRT bindings are persistent and shapes never change after warmup.
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream, capture_error_mode="thread_local"):
+            self.execute(stream.cuda_stream)
+        self.graph = graph
 
     def bind_static(self, tensors: dict[str, torch.Tensor]) -> None:
         for name, t in tensors.items():
@@ -52,6 +60,9 @@ class _TrtRunner:
             self.context.set_tensor_address(name, int(t.data_ptr()))
 
     def execute(self, stream_ptr: int) -> None:
+        if self.graph is not None:
+            self.graph.replay()
+            return
         if not self.context.execute_async_v3(stream_ptr):
             raise RuntimeError(f"TensorRT async execution failed: {self.engine_path.name}")
 
@@ -62,7 +73,7 @@ class Qwen3TensorRTTTS:
       1. `code_predictor.engine` (unrolled 15-step RVQ transformer)
       2. `talker_decode.engine`  (28-layer single-token decode transformer)
       3. `vocoder_code2wav.engine` (12Hz RVQ codes -> 24kHz waveform)
-    Variable-length prompt prefill uses the lightweight FP16 Talker once per utterance.
+    The all-Qwen profile shares the Talker engine between prefill and decode.
     """
 
     def __init__(
@@ -104,11 +115,13 @@ class Qwen3TensorRTTTS:
         self.talker_trt = _TrtRunner(eng_dir / "talker_decode.engine", self._trt_runtime)
         self.vocoder_trt = _TrtRunner(eng_dir / "vocoder_code2wav.engine", self._trt_runtime)
 
-        # Load FP16 prompt/prefill frontend (speech_tokenizer weights can be freed right after load!)
+        # Load the prompt frontend on the host before placing only the required weights on CUDA.
         from faster_qwen3_tts.model import FasterQwen3TTS
         from qwen_tts import Qwen3TTSModel
 
         shared_gpu = os.getenv("VOICE_AGENT_LOCAL_QWEN_TTS") == "1"
+        self.shared_talker = shared_gpu and os.getenv("VOICE_AGENT_SHARED_TALKER") == "1"
+        self._prompt: torch.Tensor | None = None
         self._qwen = Qwen3TTSModel.from_pretrained(
             self.model_dir,
             dtype=torch.bfloat16,
@@ -118,9 +131,12 @@ class Qwen3TensorRTTTS:
         # Free PyTorch speech_tokenizer from VRAM — vocoder runs 100% in TensorRT!
         self._qwen.model.speech_tokenizer = None
         if shared_gpu:
-            # Only the prompt prefill runs in PyTorch. TRT already owns both decoders.
             self._qwen.model.talker.code_predictor = None
             frontend = self._qwen.model.talker.model
+            if self.shared_talker:
+                # Prompt construction still needs both embeddings and the text projection.
+                frontend.layers = torch.nn.ModuleList()
+                self._qwen.model.talker.codec_head = None
             table = frontend.text_embedding
             frontend.text_embedding = None
             self._qwen.model.to("cuda")
@@ -200,6 +216,9 @@ class Qwen3TensorRTTTS:
             # Run the first decode during startup, without opening an audio device.
             with closing(self.generate_custom_voice_streaming("你好。")) as warmup:
                 next(warmup)
+            if self.shared_talker:
+                self.talker_trt.capture(self._stream)
+                self.cp_trt.capture(self._stream)
 
     def _prepare_prompt(self, text: str, language: str, speaker: str):
         input_texts = [self._qwen._build_assistant_text(text)]
@@ -240,26 +259,36 @@ class Qwen3TensorRTTTS:
             start = end
         return torch.cat(pieces, dim=-1)
 
-    @torch.inference_mode()
-    def _iter_codec_frames(
-        self,
-        text: str,
-        *,
-        language: str = "Chinese",
-        speaker: str = "Vivian",
-        do_sample: bool = True,
-        temperature: float = 0.9,
-        top_k: int = 50,
-        repetition_penalty: float = 1.05,
-        max_new_tokens: int = 400,
-        min_new_tokens: int = 2,
-    ) -> Iterator[torch.Tensor]:
-        from faster_qwen3_tts.sampling import apply_repetition_penalty, sample_logits
+    def _talker_step(self, embedding: torch.Tensor, pos: int, offset: int, stream_ptr: int) -> None:
+        self.tk_in_emb.copy_(embedding)
+        self.tk_pos_id.fill_(pos + offset)
+        self.talker_trt.execute(stream_ptr)
+        self.tk_past_k[:, :, :, pos : pos + 1, :].copy_(self.tk_new_k)
+        self.tk_past_v[:, :, :, pos : pos + 1, :].copy_(self.tk_new_v)
+        self.tk_attn_mask[0, 0, 0, pos] = 0.0
 
-        tie, tam, tth, tpe = self._prepare_prompt(text, language, speaker)
-        stream_ptr = torch.cuda.current_stream().cuda_stream
+    def _prefill_trt(self, prompt: torch.Tensor, stream_ptr: int) -> tuple[torch.Tensor, torch.Tensor]:
+        # _prepare_prompt always constructs one unpadded sequence. Its positions start at zero.
+        length = prompt.shape[1]
+        if not 0 < length < self.max_seq_len:
+            raise ValueError("Qwen3-TTS 提示过长，请缩短分句")
+        start = 0
+        if self._prompt is not None:
+            # Only identical, causal prefix positions retain valid KV. Always recompute final logits.
+            n = min(length - 1, self._prompt.shape[1])
+            if n:
+                same = (prompt[:, :n] == self._prompt[:, :n]).all(dim=-1)
+                start = int(same.int().cumprod(dim=1).sum().item())
+        self._prompt = None
+        self.tk_attn_mask.fill_(-1e9)
+        self.tk_attn_mask[..., :start] = 0
+        self.tk_attn_mask[..., self.max_seq_len] = 0
+        for pos in range(start, length):
+            self._talker_step(prompt[:, pos:pos + 1], pos, 0, stream_ptr)
+        self._prompt = prompt
+        return self.tk_logits, self.tk_hidden_out.clone()
 
-        # 1. Prefill once in FP16
+    def _prefill_torch(self, tie, tam, tth, tpe):
         out = self.talker.forward(
             inputs_embeds=tie,
             attention_mask=tam,
@@ -296,8 +325,35 @@ class Qwen3TensorRTTTS:
         if getattr(self.talker, "rope_deltas", None) is not None:
             rope_delta = int(self.talker.rope_deltas.view(-1)[0].item())
 
+        return out.logits[:, -1, :], past_hidden, gen_step, rope_delta
+
+    @torch.inference_mode()
+    def _iter_codec_frames(
+        self,
+        text: str,
+        *,
+        language: str = "Chinese",
+        speaker: str = "Vivian",
+        do_sample: bool = True,
+        temperature: float = 0.9,
+        top_k: int = 50,
+        repetition_penalty: float = 1.05,
+        max_new_tokens: int = 400,
+        min_new_tokens: int = 2,
+    ) -> Iterator[torch.Tensor]:
+        from faster_qwen3_tts.sampling import apply_repetition_penalty, sample_logits
+
+        tie, tam, tth, tpe = self._prepare_prompt(text, language, speaker)
+        stream_ptr = torch.cuda.current_stream().cuda_stream
+
+        prefill_len = tie.shape[1]
+        if self.shared_talker:
+            logits, past_hidden = self._prefill_trt(tie, stream_ptr)
+            gen_step = rope_delta = 0
+        else:
+            logits, past_hidden, gen_step, rope_delta = self._prefill_torch(tie, tam, tth, tpe)
         token = sample_logits(
-            out.logits[:, -1, :].float(),
+            logits.float(),
             temperature=temperature,
             top_k=top_k,
             top_p=1.0,
@@ -340,14 +396,7 @@ class Qwen3TensorRTTTS:
                 next_emb = next_emb + tpe
 
             # --- TensorRT Engine 2: 28-layer Talker single-token decode ---
-            self.tk_in_emb.copy_(next_emb)
-            self.tk_pos_id.fill_(cur_pos + rope_delta)
-            self.talker_trt.execute(stream_ptr)
-
-            # Commit new K/V into slot `cur_pos` and unmask it for future steps
-            self.tk_past_k[:, :, :, cur_pos : cur_pos + 1, :].copy_(self.tk_new_k)
-            self.tk_past_v[:, :, :, cur_pos : cur_pos + 1, :].copy_(self.tk_new_v)
-            self.tk_attn_mask[0, 0, 0, cur_pos] = 0.0
+            self._talker_step(next_emb, cur_pos, rope_delta, stream_ptr)
             past_hidden = self.tk_hidden_out.clone()
             gen_step += 1
 
@@ -410,7 +459,10 @@ class Qwen3TensorRTTTS:
             ):
                 all_frames.append(frame.clone())
                 pending = len(all_frames) - emitted_frames
-                if pending >= self.chunk_frames:
+                # During precomputation allow for Vivian's variable leading silence.
+                # Keep normal-sized packets once the first one has been emitted.
+                target = 11 if self.shared_talker and not emitted_frames else self.chunk_frames
+                if pending >= target:
                     ctx = min(self.left_context_frames, emitted_frames)
                     window = (
                         torch.stack(all_frames[emitted_frames - ctx :], dim=1)
@@ -463,8 +515,12 @@ class Qwen3TensorRTTTS:
                             break
                         wav_f32, sr = audio
                         if self.shared_gpu and chunk_idx == 0 and base_char_start == 0:
-                            # Keep 60 ms of onset and enough queued audio for the next decode.
+                            # Ignore isolated codec spikes. Keep the quiet lead-in and enough
+                            # queued audio for the next decode even if the first packet is silent.
                             onset = np.flatnonzero(np.abs(wav_f32) >= 0.003)
+                            if self.shared_talker:
+                                sustained = np.flatnonzero(onset[3:] - onset[:-3] <= sr // 200)
+                                onset = onset[sustained] if sustained.size else np.array([wav_f32.size])
                             if onset.size:
                                 trim = min(onset[0] - int(sr * 0.06), wav_f32.size - int(sr * 0.33))
                                 wav_f32 = wav_f32[max(0, trim):]

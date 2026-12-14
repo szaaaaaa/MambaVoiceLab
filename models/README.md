@@ -13,6 +13,12 @@
 
 ## Pi 语音设置的本地模型
 
+**[全 Qwen 本地双工（实验）](../docs/live/PI_ALL_QWEN_DUPLEX.md)** 使用以下本机文件，切换选项不会下载模型。
+
+- 识别使用 `models/asr/speech-cpp/Qwen3-ASR-0.6B-Q4_K.gguf` 和 `models/haru/speech-0.12.0/speech.exe` 所在目录的 Vulkan 运行库。该目录只复用 speech.cpp，无需加载 Haru 权重。本机量化文件 SHA-256 为 `e747617768900569e774864a4dbf22a1c1f59820120e493fe8822f5da295aa49`。
+- 对话使用 `models/local-voice/Qwen3-4B-Instruct-2507-Q4_K_M.gguf` 和 `models/local-voice/cuda13/llama-server.exe`。
+- 合成使用 `models/tts/qwen3_trt/trt_manifest.json` 指向的 Qwen3-TTS 12Hz 0.6B CustomVoice 权重及同目录 `engines/` 下的 Talker、Code Predictor 和声码器。引擎与本机环境相关，见[导出脚本](../scripts/export_qwen3_tts_trt.py)。
+
 - **X-ASR INT8**：把 [Sherpa-ONNX 160 ms 中英标点版](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html)解压到 `models/asr/`，保留发布包的目录名。实时调度使用现有 Silero VAD，X-ASR 负责流式转写。
 - **CosyVoice 3 0.5B**：把 [官方权重](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512)的 `cosyvoice3.yaml`、`llm.pt`、`flow.pt`、`hift.pt`、`campplus.onnx`、`speech_tokenizer_v3.onnx` 和 `CosyVoice-BlankEN/` 下载到 `models/tts/Fun-CosyVoice3-0.5B-2512/`。将 [QwenAudio/CosyVoice](https://github.com/QwenAudio/CosyVoice) 检出到 `models/tts/CosyVoice-runtime/` 并初始化 `third_party/Matcha-TTS` 子模块。本机验证使用源码版本 `074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`。
 - **Windows 运行时**：保持项目现有 CUDA PyTorch。在项目虚拟环境中安装 `conformer==0.3.2 diffusers==0.32.2 hyperpyyaml==1.2.3 inflect==7.3.1 lightning modelscope==1.20.0 openai-whisper==20250625 x-transformers==2.11.24 pyworld==0.3.5 gdown rich hydra-core matplotlib wget==3.2 torchcodec==0.11.1`。TorchCodec 0.11.1 配合 PyTorch 2.11。将 [FFmpeg 8.1 Windows 共享构建](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest)解压到 `models/tts/CosyVoice-ffmpeg/`，保留包含 `bin/avcodec-62.dll` 的发布目录。文本切分使用上游内置前端。

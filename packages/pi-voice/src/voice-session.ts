@@ -40,7 +40,7 @@ import type {
 } from "./pi-host-types.js";
 
 export type VoiceInputMode = "handsfree" | "ptt";
-export type VoiceAsrEngine = "qwen3_asr" | "whisper_turbo" | "sensevoice" | "whisper_base" | "x_asr";
+export type VoiceAsrEngine = "qwen3_asr" | "qwen3_gguf" | "whisper_turbo" | "sensevoice" | "whisper_base" | "x_asr";
 export type VoiceTtsEngine = "melo" | "qwen3" | "qwen3_trt" | "cosyvoice3" | "fast";
 
 export interface VoiceTransport {

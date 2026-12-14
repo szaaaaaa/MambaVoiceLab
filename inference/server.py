@@ -269,6 +269,8 @@ def create_app(
                     await asyncio.to_thread(daemon.interruption_recording.stop, "backend_shutdown")
             finally:
                 runtime.stop_background_preload()
+                if runtime.asr.asr_engine == "qwen3_gguf":
+                    await asyncio.to_thread(runtime.asr.unload_models)
                 if runtime.melo_tts is not None:
                     runtime.melo_tts.close()
                 daemon.close()
@@ -626,7 +628,12 @@ def create_app(
                              audio_end_pts_ms=last_speech_pts_ms, voice_session_id=session_id)
             try:
                 finalize_ms = trace_ms()
-                final_out = runtime.asr.finalize_utterance(session_id)
+                if runtime.asr.asr_engine == "qwen3_gguf":
+                    final_out = await asyncio.to_thread(runtime.asr.finalize_utterance, session_id)
+                    if runtime.sessions.get(session_id) is not sess:
+                        return
+                else:
+                    final_out = runtime.asr.finalize_utterance(session_id)
             except Exception as exc:
                 if audio_mode == "local_device":
                     record_event("asr.error", "asr", operation="finalize", error_type=type(exc).__name__)
@@ -849,9 +856,11 @@ def create_app(
             if prepare_first_clause and sess.in_speech:
                 # Keep the real endpoint unchanged. Resuming speech or revising
                 # the transcript invalidates the speculative audio.
+                preview_delay = 100 if runtime.asr.asr_engine == "qwen3_gguf" else 140
                 eligible = (
-                    silent and not push_to_talk and silence_ms >= 140 and reason == "normal"
-                    and not playback_overlap and runtime.asr.asr_engine == "sensevoice"
+                    silent and not push_to_talk and silence_ms >= preview_delay and reason == "normal"
+                    and not playback_overlap and runtime.asr.asr_engine in ("sensevoice", "qwen3_gguf")
+                    and asr_out.covers_voice
                     and runtime.tts_engine in ("melo", "qwen3_trt") and not _looks_incomplete(last_partial)
                 )
                 candidate = last_partial.strip() if eligible else ""
@@ -1083,11 +1092,24 @@ def create_app(
                     tts_queue.task_done()
 
         async def local_mic_worker() -> None:
+            failed = False
             while True:
                 pcm16, pts_ms, rms_db, queued_ms = await local_mic_queue.get()
                 try:
-                    if local_controller == (ws_id, session_id):
+                    if not failed and local_controller == (ws_id, session_id):
                         await ingest_mic_pcm(pcm16, pts_ms, rms_db, queued_ms)
+                except Exception:
+                    if runtime.asr.asr_engine != "qwen3_gguf":
+                        raise
+                    logging.getLogger(__name__).exception("All-Qwen microphone processing stopped")
+                    failed = True
+                    daemon.stop_capture()
+                    daemon.cancel()
+                    await send_json_event(make_event("error", session_id, {
+                        "module": "asr", "code": "LOCAL_QWEN_INPUT_FAILED",
+                        "message": "全 Qwen 收音处理失败，请检查设备与显存后重新启动通话。",
+                        "recoverable": False, "fallback_action": "none",
+                    }))
                 finally:
                     local_mic_queue.task_done()
 
@@ -1112,7 +1134,7 @@ def create_app(
             def _push() -> None:
                 if local_mic_queue.full():
                     try:
-                        discarded, discarded_pts, _ = local_mic_queue.get_nowait()
+                        discarded, discarded_pts, _, _ = local_mic_queue.get_nowait()
                         local_mic_queue.task_done()
                         record_event("audio.dropped", "asr", pts_ms=discarded_pts,
                                      frames=len(discarded), reason="mic_queue_full")

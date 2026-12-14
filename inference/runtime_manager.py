@@ -66,6 +66,7 @@ ASR_CHECKPOINT_TO_ENGINE: dict[str, str] = {
     "asr-base-default": "whisper_base",
     "asr-whisper-large-v3-turbo": "whisper_turbo",
     "asr-qwen3-0.6b": "qwen3_asr",
+    "asr-qwen3-gguf-q4": "qwen3_gguf",
     "asr-sensevoice-onnx": "sensevoice",
     "asr-x-asr-int8": "x_asr",
 }
@@ -145,10 +146,11 @@ class InferenceRuntimeManager:
         heavy_mode = should_load_heavy_models()
         default_engine = os.getenv("VOICE_AGENT_DEFAULT_TTS_ENGINE", "").strip().lower()
         explicit_asr_engine = (os.getenv("VOICE_AGENT_ASR_ENGINE") or "").strip().lower()
+        all_qwen = explicit_asr_engine == "qwen3_gguf" and default_engine == "qwen3_trt"
         use_onnx_fast_start = (
             heavy_mode
             and default_engine != "qwen3"
-            and self._resolve_melo_tts_dir().is_dir()
+            and (all_qwen or self._resolve_melo_tts_dir().is_dir())
         )
         startup_asr_engine: str | None = (
             explicit_asr_engine
@@ -161,7 +163,7 @@ class InferenceRuntimeManager:
         self.cosyvoice_tts: CosyVoice3TTS | None = None
 
         if use_onnx_fast_start:
-            # Boot lightweight ONNX VAD + TurnGRU immediately, and load SenseVoice + MeloTTS ONNX in parallel.
+            # The dedicated all-Qwen service never needs to load a second synthesizer.
             self.vad = StreamingVAD(sample_rate=16000)
             self.turn_adapter = TurnAdapterPredictor(
                 checkpoint_path=default_adapter,
@@ -176,9 +178,10 @@ class InferenceRuntimeManager:
                     asr_engine=startup_asr_engine,
                     language=str(asr_cfg.get("language", "zh")),
                 )
-                f_melo = pool.submit(self._try_load_melo_tts)
+                f_melo = None if all_qwen else pool.submit(self._try_load_melo_tts)
                 self.asr = f_asr.result()
-                f_melo.result()
+                if f_melo is not None:
+                    f_melo.result()
             self.tts = Qwen3StreamingTTS(
                 model_id=str(tts_cfg.get("model_id", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")),
                 sample_rate=int(self.config.get("audio", {}).get("output_sample_rate", 24000)),
@@ -540,6 +543,16 @@ class InferenceRuntimeManager:
                 "promoted": "sensevoice" in avail_asr,
                 "builtin": True,
                 "notes": "Sherpa-ONNX SenseVoice-Small zero-VRAM CPU multilingual ASR",
+            },
+            {
+                "checkpoint_id": "asr-qwen3-gguf-q4",
+                "model_type": "asr",
+                "path": None,
+                "label": "Qwen3-ASR 0.6B Q4_K (speech.cpp)",
+                "experiment_id": "ASR-QWEN3-GGUF",
+                "metrics": {},
+                "promoted": "qwen3_gguf" in avail_asr,
+                "builtin": True,
             },
             {
                 "checkpoint_id": "asr-x-asr-int8",
@@ -1070,6 +1083,7 @@ class InferenceRuntimeManager:
             "tts": {
                 "model_id": self.active_tts.model_id if self.tts_engine == "cosyvoice3" else self.tts.model_id,
                 "backend": tts_backend,
+                **({"shared_talker": True} if getattr(self.qwen3_trt_tts, "shared_talker", False) else {}),
                 **({"provider": self.melo_tts.provider} if tts_backend == "sherpa-onnx-melo" else {}),
                 "engine": self.tts_engine,
                 "available_engines": available_tts_engines,

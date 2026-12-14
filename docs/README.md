@@ -8,6 +8,7 @@
 |---|---|
 | 规划微调、确认训练入口和数据要求 | [开发与微调实验指南](live/DEVELOPMENT_AND_EXPERIMENTS.md) · [数据目录](../data/README.md) |
 | 执行本批 SenseVoice 微调、核对基线与登记结果 | [ASR 优化实验路线图与执行记录](live/ASR_OPTIMIZATION_ROADMAP.md) |
+| 规划 Pi 全 Qwen 本地双工，核对一秒响应目标与 5.5 GiB 新增显存预算 | [全 Qwen 本地双工方案 3](live/PI_ALL_QWEN_DUPLEX.md) |
 | 构建语料、跑组件 A/B 或 Pi 系统回放、制定验收 | [Benchmark v2.1](live/VoiceAgent_Benchmark_v2.md) |
 | 查看语音链路设计、Pi 扩展与模块职责 | [产品需求](live/VoiceAgent_PRD.md) · [模块设计](live/MODULES.md) |
 | 核对 WebSocket 事件、音频帧和 REST 接口 | [实时通信协议](live/PROTOCOL.md) |

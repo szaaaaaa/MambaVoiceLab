@@ -31,6 +31,7 @@ class ASRStepOutput:
     feature_source: FeatureSource = "asr_encoder"
     partial_stability: float | None = None  # None means no fresh hypothesis on this step.
     decoded: bool = False
+    covers_voice: bool = True  # False while newer voiced frames are awaiting recognition.
 
 
 class StreamingASRBackend(Protocol):

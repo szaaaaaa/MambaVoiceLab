@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     import torch
 
 from inference.asr.base import ASRStepOutput, FeatureSource
+from inference.asr import qwen_gguf
 from inference.model_hub import (
     HF_LOAD_LOCK,
     MODELS_ROOT,
@@ -39,7 +41,7 @@ QWEN3_ASR_REPEAT_INTERVAL_MS = 640
 SENSEVOICE_ONNX_DIR_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 X_ASR_MODEL = "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"
 X_ASR_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
-VALID_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice", "x_asr")
+VALID_ASR_ENGINES = ("whisper_base", "whisper_turbo", "qwen3_asr", "sensevoice", "x_asr", "qwen3_gguf")
 DEFAULT_ZH_SIMPLIFIED_PROMPT = "以下是普通话的简体中文句子。"
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
@@ -47,6 +49,7 @@ ASR_ENGINE_DEFAULT_MODELS: dict[str, str] = {
     "whisper_base": DEFAULT_WHISPER_MODEL,
     "whisper_turbo": WHISPER_LARGE_V3_TURBO_MODEL,
     "qwen3_asr": QWEN3_ASR_0_6B_MODEL,
+    "qwen3_gguf": qwen_gguf.MODEL.stem,
     "sensevoice": "sensevoice-small-onnx",
     "x_asr": X_ASR_MODEL,
 }
@@ -93,6 +96,8 @@ def available_asr_engines() -> list[str]:
         found.append("sensevoice")
     if resolve_x_asr_dir() is not None:
         found.append("x_asr")
+    if qwen_gguf.MODEL.is_file() and qwen_gguf.WORKER.is_file():
+        found.append("qwen3_gguf")
     if is_hf_model_cached(DEFAULT_WHISPER_MODEL):
         found.append("whisper_base")
     return found
@@ -100,6 +105,8 @@ def available_asr_engines() -> list[str]:
 
 def infer_asr_engine_from_model_id(model_id: str) -> str:
     lowered = model_id.strip().lower()
+    if lowered == qwen_gguf.MODEL.stem.lower():
+        return "qwen3_gguf"
     if "x-asr" in lowered:
         return "x_asr"
     if "sense" in lowered and "voice" in lowered:
@@ -251,6 +258,8 @@ class _SessionASRState:
     last_decode_voiced_samples: int = 0
     speech_chunks: int = 0
     last_partial: str = ""
+    pending: Future[str] | None = None
+    last_voice_end: int = 0
     x_asr_stream: Any = None
     x_asr_pending: list[np.ndarray] = field(default_factory=list)
 
@@ -300,6 +309,7 @@ class NemotronStreamingASR:
         self._hf_prompt_ids: Any = None
         self._hf_prompt_key: tuple[str, str] | None = None
         self._qwen_asr_model: Any = None
+        self._gguf: qwen_gguf.QwenGGUF | None = None
         self._sensevoice_recognizer: Any = None
         self._sensevoice_zh: Any = None
         self._sensevoice_dir: Path | None = None
@@ -331,6 +341,7 @@ class NemotronStreamingASR:
         return (
             self._hf_asr_model is not None
             or self._qwen_asr_model is not None
+            or self._gguf is not None
             or self._sensevoice_recognizer is not None
             or self._x_asr_recognizer is not None
         )
@@ -382,6 +393,10 @@ class NemotronStreamingASR:
             self._hf_prompt_ids = None
             self._hf_prompt_key = None
             self._qwen_asr_model = None
+            if self._gguf is not None:
+                self._gguf.close()
+                self._gguf = None
+                self._sessions.clear()
             self._sensevoice_recognizer = None
             self._sensevoice_zh = None
             self._sensevoice_dir = None
@@ -547,6 +562,8 @@ class NemotronStreamingASR:
                             self.model_id = target_ref
                         elif normalized == "qwen3_asr":
                             self._load_qwen_asr(target_ref)
+                        elif normalized == "qwen3_gguf":
+                            self._load_gguf()
                         elif normalized == "sensevoice":
                             sv_path = Path(target_ref) if Path(target_ref).is_dir() else None
                             self._load_sensevoice_onnx(sv_path)
@@ -564,6 +581,8 @@ class NemotronStreamingASR:
                                     self._load_hf_whisper(prev_model_id)
                                 elif prev_engine == "qwen3_asr":
                                     self._load_qwen_asr(prev_model_id)
+                                elif prev_engine == "qwen3_gguf":
+                                    self._load_gguf()
                                 elif prev_engine == "sensevoice":
                                     self._load_sensevoice_onnx()
                                 elif prev_engine == "x_asr":
@@ -701,7 +720,43 @@ class NemotronStreamingASR:
             raise RuntimeError(f"Failed to load SenseVoice-Small ONNX from {sv_dir}: {exc}") from exc
 
     def reset_state(self, session_id: str) -> None:
-        self._sessions.pop(session_id, None)
+        state = self._sessions.pop(session_id, None)
+        if state and state.pending:
+            state.pending.cancel()
+
+    def _load_gguf(self) -> None:
+        device = os.getenv("VOICE_AGENT_QWEN_ASR_DEVICE", "cpu")
+        self._gguf = qwen_gguf.QwenGGUF(device, self.language)
+        self.asr_engine = "qwen3_gguf"
+        self.model_id = qwen_gguf.MODEL.stem
+        self.active_backend = "speech.cpp:q4_k_" + self._gguf.device.lower()
+
+    def _gguf_step(self, state: _SessionASRState, *, final: bool) -> tuple[str, bool]:
+        """Keep one job per utterance. Coalesce newer frames and never commit a stale tail."""
+        assert self._gguf is not None
+        text, fresh = state.last_partial, False
+        if state.pending is not None:
+            if not final and not state.pending.done():
+                return text, False
+            text = normalize_asr_text(state.pending.result(timeout=18), language=self.language)
+            state.pending = None
+            fresh = True
+        elapsed = state.realtime_speech_samples - state.last_realtime_decode_samples
+        silent = state.realtime_speech_samples - state.last_voice_end
+        more = state.realtime_voiced_samples > state.last_decode_voiced_samples
+        interval = 960 if self._gguf.device.lower() == "cpu" else 480
+        # Include a little trailing context for quiet final consonants and syllables.
+        due = more and (silent >= 960 or (not silent and elapsed >= interval * 16))
+        if (final and (more or not text or not state.realtime_speech_samples)) or (not final and due):
+            pcm = np.concatenate(state.buffer).astype("<i2", copy=False).tobytes()
+            state.pending = self._gguf.submit(pcm, text)
+            state.last_realtime_decode_samples = state.realtime_speech_samples
+            state.last_decode_voiced_samples = state.realtime_voiced_samples
+            if final:
+                text = normalize_asr_text(state.pending.result(timeout=18), language=self.language)
+                state.pending = None
+                fresh = True
+        return text, fresh
 
     def load_checkpoint(self, checkpoint_path: str | None) -> None:
         self.checkpoint_path = checkpoint_path
@@ -791,6 +846,7 @@ class NemotronStreamingASR:
                 state.realtime_speech_samples += int(samples.size)
                 if voiced:
                     state.realtime_voiced_samples += int(samples.size)
+                    state.last_voice_end = state.realtime_speech_samples
 
         partial = state.last_partial
         decoded = False
@@ -798,7 +854,10 @@ class NemotronStreamingASR:
         if self._qwen_asr_model is not None and partial and state.last_realtime_decode_samples >= 16 * 640:
             # Keep the early partials used to detect short interruption commands.
             partial_interval_ms = QWEN3_ASR_REPEAT_INTERVAL_MS
-        if (
+        if self._gguf is not None:
+            if realtime_asr and is_speech:
+                partial, decoded = self._gguf_step(state, final=False)
+        elif (
             has_backend
             and is_speech
             and (
@@ -842,6 +901,9 @@ class NemotronStreamingASR:
             feature_source=active_source,
             partial_stability=stability,
             decoded=decoded,
+            covers_voice=self._gguf is None or (
+                state.pending is None and state.realtime_voiced_samples == state.last_decode_voiced_samples
+            ),
         )
 
     def finalize_utterance(self, session_id: str) -> ASRStepOutput:
@@ -850,7 +912,9 @@ class NemotronStreamingASR:
         decoded = False
         if state is not None and self._has_loaded_backend and state.accumulated_samples > 0:
             # Reuse the last partial only when strictly zero new voiced speech arrived since that decode.
-            if self._x_asr_recognizer is not None:
+            if self._gguf is not None:
+                state.last_partial, decoded = self._gguf_step(state, final=True)
+            elif self._x_asr_recognizer is not None:
                 with self._model_lock:
                     state.last_partial = self._run_x_asr_step(state, final=True)
                     decoded = True
@@ -869,6 +933,7 @@ class NemotronStreamingASR:
             state.realtime_speech_samples = 0
             state.last_realtime_decode_samples = 0
             state.realtime_voiced_samples = 0
+            state.last_voice_end = 0
             state.last_decode_voiced_samples = 0
             state.last_partial = ""
             state.x_asr_stream = None
@@ -888,6 +953,8 @@ class NemotronStreamingASR:
                 return self._run_hf_whisper_step(state, extract_features=extract_features)
             if self._qwen_asr_model is not None:
                 return self._run_qwen_asr_step(state)
+            if self._gguf is not None:
+                return self._gguf_step(state, final=True)[0]
             if self._sensevoice_recognizer is not None:
                 return self._run_sensevoice_step(state)
             if self._x_asr_recognizer is not None:
