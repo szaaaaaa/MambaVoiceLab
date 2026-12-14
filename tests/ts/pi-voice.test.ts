@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { localDialogue, llamaCompletion, promptFor } from "../../packages/pi-voice/src/local-dialogue.js";
-import { gpuLayers, localCompute, localModelConfig } from "../../packages/pi-voice/src/local.js";
+import { gpuLayers, localCompute, localModelConfig, runLocalVoice } from "../../packages/pi-voice/src/local.js";
 import {
   createEvent,
   type EventEnvelope,
@@ -16,6 +16,16 @@ import {
 } from "@voice-agent/pi-voice";
 
 describe("local duplex", () => {
+  it.each(["rush-text", "rush"] as const)("rejects missing %s before opening devices or a llama server", async localArchitecture => {
+    const status = vi.fn();
+    const opts = { localArchitecture, root: "nonexistent-fixture", python: "", sessionId: "s",
+      status, signal: new AbortController().signal };
+    await expect(runLocalVoice(opts)).rejects.toThrow(localArchitecture === "rush-text" ? "E02 · 文字对照 缺少运行环境" : "E02 · Rush 缺少运行环境");
+    await expect(runLocalVoice({ ...opts, compute: "cpu" })).rejects.toThrow("自动分配");
+    await expect(runLocalVoice({ ...opts, signal: AbortSignal.abort() })).rejects.toHaveProperty("name", "AbortError");
+    expect(status).not.toHaveBeenCalled();
+  });
+
   it.each(["confirmed", "corrected", "no preview", "failed", "stop"])("isolates the Qwen4 early draft when %s", async reason => {
     const transport = new FakeVoiceTransport();
     const fail = vi.fn(), onTranscript = vi.fn();

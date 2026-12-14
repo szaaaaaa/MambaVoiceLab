@@ -13,6 +13,8 @@ release/
 
 # Python virtual environments & caches
 .venv/
+.venv-edgein/
+.venv-rush/
 venv/
 __pycache__/
 *.py[cod]

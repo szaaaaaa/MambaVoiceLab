@@ -1,5 +1,7 @@
 # VoiceAgent 技术栈选型、运行环境与性能预算规范（V2.0）
 
+> 历史记录，保留原版本的设计与结论。当前架构和复现入口见[文档索引](../../README.md)。
+
 本文档基于 [产品需求文档 (PRD V2.0)](VoiceAgent_PRD.md)，明确重构后「**Python 语音训练推理内核 + 热插拔 Pi `/voice` 插件 + 桌面实验观测工作台**」三支柱架构的技术选型、版本基线、跨环境依赖隔离策略、RTX 5070 8GB 实测显存预算及端到端低延迟优化方案。
 
 ---
@@ -63,7 +65,7 @@
 
 ## 3. RTX 5070 8GB 显存实测基线与分配预算
 
-基于本机 **NVIDIA GeForce RTX 5070 Laptop GPU（总显存 8,151 MiB）** 的四模型同卡闭环实测数据（详见 [rtx5070_real_models_benchmark.md](../experiments/rtx5070_real_models_benchmark.md)），显存分配与安全水位如下：
+基于本机 **NVIDIA GeForce RTX 5070 Laptop GPU（总显存 8,151 MiB）** 的四模型同卡闭环实测数据（详见 [rtx5070_real_models_benchmark.md](../../experiments/rtx5070_real_models_benchmark.md)），显存分配与安全水位如下：
 
 | 常驻模块 | 精度与运行设备 | 实测 / 预算显存占用 | 调度与防溢出策略 |
 |---|---|---:|---|

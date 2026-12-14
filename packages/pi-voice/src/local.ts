@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { freemem } from "node:os";
 import { delimiter, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { llamaCompletion, localDialogue, localModels, warmDialogue, type LocalArchitecture } from "./local-dialogue.js";
@@ -16,7 +17,7 @@ interface LocalVoiceOptions {
   inputDevice?: number;
   outputDevice?: number;
   compute?: "auto" | "low" | "cpu";
-  localArchitecture?: LocalArchitecture;
+  localArchitecture?: LocalArchitecture | "rush-text" | "rush";
   localTts?: "melo" | "qwen3_trt";
   signal: AbortSignal;
   status: (text: string) => void;
@@ -31,7 +32,7 @@ export function gpuLayers(mode: LocalVoiceOptions["compute"], freeMiB: number, u
 
 export function localCompute(mode: LocalVoiceOptions["compute"], free: number, utilization: number,
                              tts: LocalVoiceOptions["localTts"] = "melo",
-                             architecture: LocalVoiceOptions["localArchitecture"] = "standard") {
+                             architecture: LocalArchitecture = "standard") {
   if (architecture === "ling" || architecture === "qwen4") {
     if (mode && mode !== "auto") throw new Error("MoE 对话请选自动分配，需要 NVIDIA 独显");
     const minimum = architecture === "ling" ? 4800 : 6000;
@@ -55,7 +56,7 @@ export function localCompute(mode: LocalVoiceOptions["compute"], free: number, u
 }
 
 async function chooseCompute(mode: LocalVoiceOptions["compute"], tts: LocalVoiceOptions["localTts"],
-                             architecture: LocalVoiceOptions["localArchitecture"]) {
+                             architecture: LocalArchitecture) {
   if (mode === "cpu") return localCompute(mode, 0, 0, tts, architecture);
   let stats: string;
   try {
@@ -126,11 +127,67 @@ export function localModelConfig(dir: string, architecture: LocalArchitecture) {
   return { name, model, required, cuda, args };
 }
 
+// Both E02 inputs use the same isolated environment and local audio controller.
+async function runExperiment(opts: LocalVoiceOptions, model: "rush-text" | "rush") {
+  const { root, signal, inputDevice, outputDevice } = opts;
+  signal.throwIfAborted();
+  if (opts.compute && opts.compute !== "auto") throw new Error("E02 需要选择自动分配");
+  const name = model === "rush-text" ? "E02 · 文字对照" : "E02 · Rush";
+  const python = join(root, ".venv-rush", "Scripts", "python.exe");
+  if (!existsSync(python)) throw new Error(name + " 缺少运行环境，请按 docs/live/E01_E02.md 准备");
+  const args = ["-u", "-m", "inference.experiments.live", model];
+  if (inputDevice !== undefined) args.push("--input", String(inputDevice));
+  if (outputDevice !== undefined) args.push("--output", String(outputDevice));
+  opts.status(name + " · 正在加载模型，再点一次可取消");
+  const child = spawn(python, args, {
+    cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    env: { ...process.env, PYTHONUTF8: "1", HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1",
+      HF_HOME: join(root, "models", "hf_cache"), HF_HUB_DISABLE_IMPLICIT_TOKEN: "1" },
+  });
+  const lines = createInterface({ input: child.stdout });
+  const stop = () => terminate(child);
+  process.once("exit", stop);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(name + " 加载超时，请检查权重和独显")), 120000);
+      child.once("error", reject);
+      child.once("close", code => {
+        clearTimeout(timer);
+        if (signal.aborted) resolve();
+        else reject(new Error(name + " 已退出 (" + code + ")，请检查模型和设备"));
+      });
+      lines.on("line", line => {
+        if (signal.aborted) return;
+        try {
+          const event = JSON.parse(line);
+          if (typeof event.error === "string") return reject(new Error(name + " · " + event.error));
+          if (typeof event.status === "string") {
+            if (event.ready === true) clearTimeout(timer);
+            opts.status(name + " · " + event.status);
+          } else if (typeof event.id === "string" && typeof event.user === "string" &&
+                     typeof event.assistant === "string" && typeof event.interrupted === "boolean") {
+            opts.onTranscript?.(event);
+          } else throw new Error("未知事件");
+        } catch {
+          reject(new Error(name + " 返回无效的通话事件"));
+        }
+      });
+    });
+  } finally {
+    lines.close();
+    signal.removeEventListener("abort", stop);
+    process.off("exit", stop);
+    stop();
+  }
+}
+
 // Own both services for the lifetime of this call. No Pi provider or external URL is accepted.
 export async function runLocalVoice(opts: LocalVoiceOptions) {
   const { root, python, signal, status } = opts;
   const dir = join(root, "models", "local-voice");
   const architecture = opts.localArchitecture ?? "standard";
+  if (architecture === "rush-text" || architecture === "rush") return runExperiment(opts, architecture);
   const moe = architecture === "ling" || architecture === "qwen4";
   const { name, model, required, cuda, args } = localModelConfig(dir, architecture);
   for (const file of [...required, python]) {
@@ -151,7 +208,7 @@ export async function runLocalVoice(opts: LocalVoiceOptions) {
   const localTts = qwenSpeech ? "qwen3_trt" : opts.localTts ?? "melo";
   const trt = localTts === "qwen3_trt";
   const [llm, speech, { layers, gpuSpeech }] = await Promise.all([
-    freePort(), freePort(), chooseCompute(opts.compute, localTts, opts.localArchitecture),
+    freePort(), freePort(), chooseCompute(opts.compute, localTts, architecture),
   ]);
   const useCuda = layers > 0 && existsSync(cuda);
   const server = useCuda ? cuda : join(dir, "llama", "llama-server.exe");

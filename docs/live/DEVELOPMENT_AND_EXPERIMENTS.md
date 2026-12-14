@@ -1,6 +1,6 @@
-# VoiceAgent 开发、Pi 插件热挂载与微调实验指南（V2.0）
+# MambaVoiceLab 开发与实验指南
 
-本文档覆盖本地开发、Pi 扩展挂载、训练数据管理和微调准备。安装与启动见 [项目 README](../../README.md)，评测命令、固定回放和验收方式见 [Benchmark v2.1](VoiceAgent_Benchmark_v2.md)。
+安装与启动见[项目 README](../../README.md)。Pi CLI 任务会话使用下方的扩展挂载流程。配套 Windows Pi Desktop 的本地双工按需启动独立服务，见[模型文件](../../models/README.md)、[通信协议](PROTOCOL.md)和[实测记录](PI_ALL_QWEN_DUPLEX.md)。新研究先复现 [E01 / E02](E01_E02.md)，候选方案与验收指标见[项目目标](VoiceAgent_PRD.md)。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 场景 | 标准命令（仓库根目录 `d:\voice-agent`） | 说明 |
 |---|---|---|
-| **验证 GPU 与 CUDA 12.8 环境** | `.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.get_device_name(0), torch.cuda.is_bf16_supported())"` | 确认输出 `2.11.0+cu128`、`RTX 5070`、`True` |
+| **核对独显与 PyTorch** | `.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.get_device_name(0), torch.cuda.is_bf16_supported())"` | 记录实际版本、GPU 名称和 BF16 支持。TensorRT 引擎需与运行环境匹配。 |
 | **启动本地 Python 语音内核** | `.\.venv\Scripts\python.exe -m uvicorn inference.server:app --host 127.0.0.1 --port 8765` | 同时服务 Pi `/voice` 插件与桌面实验观测工作台 |
 | **启动桌面算法实验观测工作台** | `npm run desktop` | 构建界面并启动 Electron |
 | **TypeScript 全量类型检查与测试** | `npm run typecheck; npm test` | 校验共享包、`pi-voice` 插件与工作台代码 |
@@ -72,6 +72,6 @@ pi install (Resolve-Path .\packages\pi-voice).Path
 1. **数据隔离。** 冻结训练、验证和留出测试清单，按 `session_id` 或 `speaker_id` 分组隔离。
 2. **本地验证。** 在上云前用少量样本跑通实际训练入口的前向、反向、评估和权重导出。改动流式特征或 Turn Adapter 时运行 `verify_streaming_causality`。
 3. **固定基线。** ASR 同时报告领域指标和通用集 WER。TTS 使用同输入、同音色条件与零样本克隆基线作盲听对照。固定代码版本、语料和配置，用 [Benchmark v2.1](VoiceAgent_Benchmark_v2.md)记录对照结果。
-4. **云端运行。** AutoDL 试验按原有 ¥30–¥50 预算规划，开机前核对计费，任务结束后关闭实例。导出前核对权重、配置和报告，再归档实验结果。
+4. **云端运行。** Colab 每月 200 CU，AutoDL 总额度 100 元。先用本机做小样本测量，核对数据权限、显存和吞吐后估算费用。云端任务结束后关闭实例，核对权重、配置和报告，再归档实验结果。
 
 [V2 初期开发与实验路线](../archive/V2_INITIAL_ROADMAP.md)已归档。

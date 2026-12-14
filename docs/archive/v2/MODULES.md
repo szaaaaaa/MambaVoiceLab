@@ -1,5 +1,7 @@
 # VoiceAgent 模块功能与接口设计说明书（V2.0）
 
+> 历史记录，保留原版本的设计与结论。当前架构和复现入口见[文档索引](../../README.md)。
+
 本文档基于 [PRD V2.0](VoiceAgent_PRD.md) 与 [技术栈规范 V2.0](TECH_STACK.md)，详细定义重构后全系统 **6 大核心子系统**的目录结构、职责边界、状态机流转及 TypeScript / Python 核心接口契约，作为后续编码实现与算法实验的直接依据。
 
 ---
@@ -245,7 +247,7 @@ class LocalAudioDaemon:
 **覆盖需求**：PRD §4.1–§4.4 及仓库数据目录规范。
 
 ### 5.1 云端与流式数据访问层（`training/storage.py`）
-- 本地数据路径使用仓库 `data/`，支持 `VOICE_AGENT_DATA_ROOT` 的脚本以该目录为根。云端目录沿用同样的相对结构。[数据目录规范](../../data/README.md)
+- 本地数据路径使用仓库 `data/`，支持 `VOICE_AGENT_DATA_ROOT` 的脚本以该目录为根。云端目录沿用同样的相对结构。[数据目录规范](../../../data/README.md)
 - Hugging Face 数据可用 `datasets.load_dataset(..., streaming=True)` 按需读取。保存到本地的原始归档进入 `data/raw/`，处理后的样本与特征进入 `data/processed/`。
 
 ### 5.2 三大训练子模块

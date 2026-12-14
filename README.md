@@ -1,8 +1,18 @@
 # MambaVoiceLab
 
-MambaVoiceLab 是一套面向 Pi Coding Agent 的**本地全双工语音链路与回归评测工具**。它把麦克风输入变成可提交给 Pi 的发言，再把 Pi 的流式回复变成可打断的播报。Benchmark v2.1 用同一批输入比较模型和交互策略，记录识别准确率、接话延迟、误截断、误打断和资源开销。
+MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评测**。日常聊天可以在笔记本上完成识别、回答和播报。需要操作工具时，将发言交给 Pi Agent。项目也保留独立听写、原生语音模型对照和桌面诊断。
 
-[语音链路](#语音链路) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [开发入口](#开发入口)
+[架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E01 / E02 复现与体验](docs/live/E01_E02.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
+
+## 在 Pi 中选择对话方式
+
+| 需要 | 入口与能力 |
+| --- | --- |
+| 本机聊天，显示双方对话 | 配套 Windows Pi Desktop 的「设置 → 语音设置 → 语音组件 → 实时语音对话 → 本地双工」。标准架构用 SenseVoice 和 Qwen3 4B。全 Qwen、Ling、Qwen4 选项使用 Qwen3-ASR 和 Qwen3-TTS。选 MoE 时使用自动分配。详见[本地模型](models/README.md)和[实测记录](docs/live/PI_ALL_QWEN_DUPLEX.md)。 |
+| 让 Pi 处理任务 | 使用 Pi Agent 语音会话。下方快速开始演示命令行扩展。语言模型和工具由宿主配置，使用在线服务时对话内容可能发往远端。 |
+| 对比实验模型 | Haru-4B 按帧同时听说。要试新架构，先结束通话，选「本地双工」，将「本地推理」调成「自动分配」，再从「本地双工架构」选择 E01 · EdgeIn（需授权）或 E02 · Rush 0.8B + MeloTTS。先核对[实验记录中的模型准备和可用范围](docs/live/E01_E02.md)。 |
+
+**下一阶段**希望在 8 GB 显卡上保留回答质量，让软件首音 P50 ≤700 ms、P95 ≤1 秒，主动打断停声 P95 ≤200 ms，新增显存 ≤5 GiB、进程树工作集 ≤10 GiB。Qwen4-35B-A3B 在[上一轮调优](docs/live/PI_ALL_QWEN_DUPLEX.md)的 13 条合成回放中，软件首音 P50 / P95 为 1,119 / 1,318 ms。接入实验选项后重跑同组样本为 1,185 / 1,726.4 ms，新增整卡显存峰值 5,307 MiB，工作集峰值 12,562 MiB。真实耳机延迟和长对话仍需单独验证。
 
 ## 语音链路
 
@@ -13,20 +23,29 @@ flowchart LR
     VAD --> ASR["ASR 中间与最终转写"]
     VAD --> Turn["判停、停顿与打断"]
     ASR --> Turn
-    Turn -->|"确认发言"| Pi["Pi Agent"]
-    Pi -->|"流式文本"| Sentence["朗读文本分句"]
+    Turn -->|"任务会话"| Pi["Pi Agent"]
+    ASR -->|"本地双工可提前拟答"| Local["本地对话模型"]
+    Local -->|"候选回答"| Check["定稿与历史核对"]
+    Turn -->|"确认发言"| Check
+    Check --> Sentence["朗读文本分句"]
+    Pi -->|"流式文本"| Sentence
     Sentence --> TTS["本地 TTS"]
     TTS --> Queue["播放队列与游标"]
     Queue --> Speaker["耳机或扬声器"]
     Queue -->|"播放进度"| Turn
     Turn -->|"取消当前代次"| Queue
+    Input --> Haru["Haru 按帧同时听说"] --> Queue
+    VAD -->|"单轮音频"| E01["E01 · EdgeIn（需授权）"] --> Queue
+    VAD -->|"单轮音频"| E02["E02 · Rush"] --> Melo["MeloTTS · CPU"] --> Queue
 ```
+
+**实验状态（2026-12-14）**　E02 已在本机完成 13 条无设备回放。Rush 接收原始语音，SenseVoice 另行生成提问字幕。每轮独立作答，技术题有误答，播报中可打断。E01 已接入加载和授权检查，本机尚未取得作者授权，未实测模型。下表说明原有级联路径，实验模式见[复现记录](docs/live/E01_E02.md)。
 
 | 阶段 | 实现与边界 |
 | --- | --- |
 | **收音与起音** | [Python 音频守护进程](inference/audio_io.py)通过 PortAudio 访问本机设备。默认输入是 16 kHz 单声道 PCM，以 20 ms 为帧，并保留 300 ms 预卷，避免 VAD 确认起音时丢掉句首。 |
 | **识别与判停** | Silero VAD 提供人声边界，ASR 产生 partial 和 final。默认 Hybrid 结合静音时长和转写完成度决定何时结束收音，对普通发言与疑似句中停顿使用不同的等待时长。CausalTurnGRU 输出完成、抢话和附和概率，供轮次策略和遥测使用。 |
-| **接话与播报** | [Pi 扩展](packages/pi-voice)通过 `/ws/v1/voice` 接收语音事件，将确认的发言送给 Pi。Pi 的回复经文本清洗、分句、TTS 和播放队列输出。语言模型和工具调用由 Pi 宿主管理。使用在线模型提供商时，Pi 会按配置发送对话内容。 |
+| **接话与播报** | [Pi 扩展](packages/pi-voice)通过 `/ws/v1/voice` 接收语音事件。[本地双工](packages/pi-voice/src/local-dialogue.ts)可提前拟答、分句并预合成首段，定稿核对后才播放。任务会话则播报 Pi 宿主的流式回复。 |
 | **打断与附和** | [互动状态机](packages/interaction)结合转写、轮次预测和播放状态判断是否停止播报。纯停止指令可在本地处理，附和可继续播报。确认打断后取消旧代次，并根据播放游标区分已播和未播的内容。 |
 
 Pi 通常使用 `local_device`，由 Python 后端接管收音和播报。客户端也可以使用 `ws_pcm` 直接传输音频帧。`observer` 角色可订阅遥测。独立听写通过 `/v1/dictation/*` 返回转写文本，供宿主填入输入框。协议和服务入口见 [实时通信协议](docs/live/PROTOCOL.md)与 [FastAPI 实现](inference/server.py)。
@@ -35,7 +54,7 @@ Pi 通常使用 `local_device`，由 Python 后端接管收音和播报。客户
 
 ### 准备环境和模型
 
-准备 Git、Python 3.11、Node.js 22 或更新版本和音频设备。要和 Pi 对话，还需安装 Pi CLI 并配置语言模型。Pi 的安装和模型配置见 [Pi 快速入门](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/quickstart.md)。
+准备 Git、Python 3.11、Node.js 22 或更新版本和音频设备。以下步骤针对 Pi CLI 任务会话，需安装 Pi CLI 并配置语言模型，见 [Pi 快速入门](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/quickstart.md)。本仓库的 `npm run desktop` 启动语音诊断工作台。配套 Pi Desktop 在独立工作区维护，本地双工由它按需启动服务。
 
 下面以 **Whisper base + CPU MeloTTS** 启动。已有仓库时，从创建虚拟环境开始执行。模型下载完成后，语音服务从本地 `models/` 读取权重。
 
@@ -50,7 +69,7 @@ npm ci
 & .\.venv\Scripts\hf.exe download csukuangfj/vits-melo-tts-zh_en --local-dir models/tts/onnx/vits-melo-tts-zh_en
 ```
 
-MeloTTS 目录应包含 `model.onnx`、`tokens.txt` 和 `lexicon.txt`。CausalTurnGRU 默认检查点路径是 `models/turn_adapter/causal_gru_best.pt`，Git 仓库不附带训练权重。比较判停策略前，先准备对应的权重，并在 `/health` 核对适配器版本。GPU 环境、模型目录和训练方式见 [技术栈](docs/live/TECH_STACK.md)、[模型说明](models/README.md)和 [训练指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)。
+MeloTTS 目录应包含 `model.onnx`、`tokens.txt` 和 `lexicon.txt`。CausalTurnGRU 默认检查点路径是 `models/turn_adapter/causal_gru_best.pt`，Git 仓库不附带训练权重。比较判停策略前，先准备对应的权重，并在 `/health` 核对适配器版本。GPU 环境、模型目录和训练方式见[模型说明](models/README.md)和[开发与实验指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)。
 
 ### 启动后端并连接 Pi
 
@@ -170,7 +189,7 @@ npm run typecheck
 
 完整诊断会保存三轨音频、转写、逐帧预测、判停依据和延迟事件。在回合列表或「逐轮耗时表」中选择回合，播放器和时间线会定位到该轮估算尾音。ASR、模型、合成、设备输出和打断事件共用同一时间轴。展开「帧数据与事件定位」可选择未触发判停的静音区段，结合波形、人声概率、完成概率、静音与阈值曲线回听。播放器与光标同步。展开「判停复核」，用「取光标」填写发声起点、真实尾音和观察结束时间。每次标注一个不重叠的窗口，句中停顿的右边界取恢复说话的时刻，正常结束的右边界取下一次发言前或本次录音结束。漏检也可手工标注。完整 ZIP 含敏感录音和转写，人工标注保存在 `turn-labels.json`。出现丢帧、缺轨、时间缺失时请核对录音完整性。
 
-判停评估限定于人工复核窗口，按左闭右开计算。正常结束与主动打断期望尾音后出现一次判停，过早或多余的判停记误报。句中停顿和犹豫合计作为误截断率的分母，提前提交和提前出声分别计数。人工尾音用于复核结果，自动瓶颈排行仍使用 VAD 估算尾音。详见[时序图](docs/live/voice-cascade-timeline-v2.svg)和[执行图](docs/live/voice-cascade-execution-v2.svg)，两图描述本次添加诊断之前的版本。
+判停评估限定于人工复核窗口，按左闭右开计算。正常结束与主动打断期望尾音后出现一次判停，过早或多余的判停记误报。句中停顿和犹豫合计作为误截断率的分母，提前提交和提前出声分别计数。人工尾音用于复核结果，自动瓶颈排行仍使用 VAD 估算尾音。旧版[时序图](docs/archive/v2/voice-cascade-timeline-v2.svg)和[执行图](docs/archive/v2/voice-cascade-execution-v2.svg)只作早期级联流程对照。
 
 复核打断时，在会话历史中选择完整录制，从播放器旁的标记列表选择时间回听。可在「打断复核」中补记漏检、关联自动候选和标注结果。概览里的已判定条数排除待复核和证据不足的条目。零条候选也能导出 ZIP。后端把会话保存到 `data/recordings/interruptions/<session_id>/`，导出包包含音轨、样本和时间索引、事件、配置与标注。Pi 输出音轨取自设备提交回调，实际可听停声须用校准回环测量。
 
