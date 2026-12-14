@@ -118,26 +118,6 @@ class SessionRuntimeState:
     cancelled_tags: deque[int] = field(default_factory=lambda: deque(maxlen=256))
 
 
-def _local_melo_cuda() -> bool:
-    """Load the optional native ORT before either sherpa worker imports its CPU DLL."""
-    if sys.platform != "win32" or os.getenv("VOICE_AGENT_LOCAL_MELO_CUDA") != "1":
-        return False
-    import ctypes
-    import torch
-
-    directory = REPO_ROOT / "models" / "local-voice" / "ort"
-    try:
-        with os.add_dll_directory(str(directory)), os.add_dll_directory(str(Path(torch.__file__).parent / "lib")):
-            native = ctypes.WinDLL(str(directory / "onnxruntime.dll"))
-            ctypes.WinDLL(str(directory / "onnxruntime_providers_cuda.dll"))
-            import sherpa_onnx  # noqa: F401
-
-            return ctypes.WinDLL("onnxruntime.dll")._handle == native._handle
-    except (OSError, ImportError) as exc:
-        logger.warning("Optional Melo CUDA runtime unavailable, using CPU: %s", exc)
-        return False
-
-
 class InferenceRuntimeManager:
     def __init__(
         self,
@@ -177,7 +157,6 @@ class InferenceRuntimeManager:
         )
         default_adapter = turn_cfg.get("adapter_checkpoint")
         self.melo_tts: Any = None
-        self._melo_cuda = _local_melo_cuda()
         self.qwen3_trt_tts: Any = None
         self.cosyvoice_tts: CosyVoice3TTS | None = None
 
@@ -267,16 +246,9 @@ class InferenceRuntimeManager:
         try:
             from inference.tts.sherpa_onnx_tts import SherpaOnnxTTS
 
-            if self._melo_cuda:
-                try:
-                    engine = SherpaOnnxTTS(model_dir=model_dir, provider="cuda", num_threads=2)
-                    engine.generate_pcm16("你好")
-                    self.melo_tts = engine
-                    return
-                except Exception as exc:
-                    logger.warning("Melo CUDA warmup failed, using CPU: %s", exc)
-                    self._melo_cuda = False
             self.melo_tts = SherpaOnnxTTS(model_dir=model_dir)
+            if sys.platform == "win32" and os.getenv("VOICE_AGENT_LOCAL_MELO_CUDA") == "1":
+                self.melo_tts.enable_cuda()
         except Exception as exc:
             logger.warning("Failed to load SherpaOnnx MeloTTS from %s: %s", model_dir, exc)
             self.melo_tts = None

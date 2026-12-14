@@ -8,6 +8,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,17 @@ DEFAULT_MODEL_DIR = (
     r"d:\voice-agent\models\hf_cache\hub\models--Qwen--Qwen3-TTS-12Hz-0.6B-CustomVoice"
     r"\snapshots\85e237c12c027371202489a0ec509ded67b5e4b5"
 )
+
+
+class _CpuTextEmbedding(torch.nn.Module):
+    """Keep the vocabulary on CPU and transfer only the rows used by a prompt."""
+
+    def __init__(self, table: torch.nn.Embedding) -> None:
+        super().__init__()
+        self.table = table
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        return self.table(ids.cpu()).to(ids.device)
 
 
 class _TrtRunner:
@@ -96,14 +108,26 @@ class Qwen3TensorRTTTS:
         from faster_qwen3_tts.model import FasterQwen3TTS
         from qwen_tts import Qwen3TTSModel
 
+        shared_gpu = os.getenv("VOICE_AGENT_LOCAL_QWEN_TTS") == "1"
         self._qwen = Qwen3TTSModel.from_pretrained(
             self.model_dir,
             dtype=torch.bfloat16,
-            device_map="cuda",
+            device_map="cpu" if shared_gpu else "cuda",
             attn_implementation="sdpa",
         )
         # Free PyTorch speech_tokenizer from VRAM — vocoder runs 100% in TensorRT!
         self._qwen.model.speech_tokenizer = None
+        if shared_gpu:
+            # Only the prompt prefill runs in PyTorch. TRT already owns both decoders.
+            self._qwen.model.talker.code_predictor = None
+            frontend = self._qwen.model.talker.model
+            table = frontend.text_embedding
+            frontend.text_embedding = None
+            self._qwen.model.to("cuda")
+            frontend.text_embedding = _CpuTextEmbedding(table)
+            self._qwen.device = torch.device("cuda")
+            self.chunk_frames = 8
+        self.shared_gpu = shared_gpu
         torch.cuda.empty_cache()
 
         self._input_builder = FasterQwen3TTS._build_talker_inputs_local
@@ -172,6 +196,10 @@ class Qwen3TensorRTTTS:
             device="cuda",
         )
         self.vocoder_trt.bind_static({"codes": self.voc_codes_buf, "wav": self.voc_wav_buf})
+        if shared_gpu:
+            # Run the first decode during startup, without opening an audio device.
+            with closing(self.generate_custom_voice_streaming("你好。")) as warmup:
+                next(warmup)
 
     def _prepare_prompt(self, text: str, language: str, speaker: str):
         input_texts = [self._qwen._build_assistant_text(text)]
@@ -434,6 +462,12 @@ class Qwen3TensorRTTTS:
                         if audio is None or (cancel_event is not None and cancel_event.is_set()):
                             break
                         wav_f32, sr = audio
+                        if self.shared_gpu and chunk_idx == 0 and base_char_start == 0:
+                            # Keep 60 ms of onset and enough queued audio for the next decode.
+                            onset = np.flatnonzero(np.abs(wav_f32) >= 0.003)
+                            if onset.size:
+                                trim = min(onset[0] - int(sr * 0.06), wav_f32.size - int(sr * 0.33))
+                                wav_f32 = wav_f32[max(0, trim):]
                         pcm16 = np.clip(wav_f32 * 32767.0, -32768, 32767).astype("<i2")
                         yield TTSChunk(
                             chunk_index=chunk_idx,

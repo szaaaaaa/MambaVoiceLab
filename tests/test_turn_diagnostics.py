@@ -13,6 +13,82 @@ from inference.protocol import StreamKind, encode_audio_frame, make_event
 from inference.runtime_manager import InferenceRuntimeManager
 
 
+@pytest.mark.parametrize("backend", ["melo", "qwen3_trt"])
+@pytest.mark.parametrize("case", ["match", "revised", "failed", "cancelled"])
+def test_tts_preview_waits_for_confirmation(monkeypatch, case, backend):
+    from threading import Event
+    from inference.tts.sherpa_onnx_tts import SherpaOnnxTTS
+
+    runtime = InferenceRuntimeManager()
+    monkeypatch.setattr(runtime.asr, "_hf_asr_model", object())
+    monkeypatch.setattr(runtime.asr, "active_backend", "fixture")
+    monkeypatch.setattr(runtime.asr, "asr_engine", "sensevoice")
+    monkeypatch.setattr(runtime.asr, "_run_hf_whisper_step", lambda *_a, **_kw: "今天几号")
+    monkeypatch.setattr(runtime.vad, "score_frame", lambda pcm: float(pcm[0]) / 10)
+    engine = object.__new__(SherpaOnnxTTS)
+    engine.sample_rate, engine.chunk_samples, engine.provider, engine.worker = 24000, 2400, "cpu", None
+    calls = []
+    ready = Event()
+
+    def synthesize(text):
+        calls.append(text)
+        ready.set()
+        if case == "failed" and len(calls) == 1:
+            raise RuntimeError("preview failed")
+        return np.full(3600, 1000, dtype=np.int16)
+
+    engine.generate_pcm16 = synthesize
+    runtime.tts_engine = backend
+    if backend == "melo":
+        runtime.melo_tts = engine
+    else:
+        runtime.qwen3_trt_tts = engine
+    daemon = LocalAudioDaemon(headless=True)
+    with TestClient(server.create_app(runtime, audio_daemon=daemon)) as client:
+        with client.websocket_connect("/ws/v1/voice") as ws:
+            def send(kind, **payload):
+                ws.send_json(make_event(kind, "test", payload).model_dump())
+
+            def frame(i):
+                ws.send_bytes(encode_audio_frame(stream_kind=StreamKind.MIC_INPUT, seq=i, pts_ms=(i+1)*20,
+                              sample_rate=16000, generation_tag=0, pcm16=np.full(320, 10 if i < 16 else 0, dtype=np.int16)))
+
+            send("session.init", audio_mode="local_device", prepare_first_clause=True, turn_strategy="hybrid")
+            for i in range(25):
+                frame(i)
+            send("latency.sync", started=1)
+            preview = None
+            while (event := ws.receive_json())["type"] != "latency.sync":
+                if event["type"] == "asr.preview":
+                    preview = event["payload"]
+            assert preview and preview["text"] == "今天几号"
+            send("tts.prepare", preview_id=preview["preview_id"], text="首句")
+            assert ready.wait(2)
+            for i in range(25, 49):
+                frame(i)
+            send("latency.sync", started=2)
+            finals = []
+            while (event := ws.receive_json())["type"] != "latency.sync":
+                assert event["type"] != "tts.chunk"
+                if event["type"] == "asr.final":
+                    finals.append(event["payload"]["text"])
+            assert finals == ["今天几号"] and daemon.current_cursor().mode == "idle"
+            if case == "cancelled":
+                send("generation.cancel", generation_tag=1)
+                send("tts.synthesize", text="首句", sentence_index=0, generation_tag=1)
+            clause = "修订" if case in ("revised", "cancelled") else "首句"
+            send("tts.synthesize", text=clause, sentence_index=0, generation_tag=2)
+            while (event := ws.receive_json())["type"] != "tts.chunk":
+                assert event["type"] != "error"
+            assert event["payload"]["generation_tag"] == 2
+            assert bool(event["payload"].get("prepared")) == (case == "match")
+            assert event["payload"]["chunk_index"] == 0
+            while (event := ws.receive_json())["type"] != "tts.chunk":
+                assert event["type"] != "error"
+            assert event["payload"]["chunk_index"] == 1
+            assert calls == (["首句"] if case == "match" else ["首句", clause])
+
+
 def test_incomplete_request_prefixes():
     for phrase in ("请问", "我想问一下", "麻烦帮我", "把时间改成", "比如说", "我想知道",
                    "我的意思是，当我问完问题之后。", "在从。", "那么。", "我觉得。", "目前这个是。"):

@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { localDialogue, llamaCompletion } from "../../packages/pi-voice/src/local-dialogue.js";
-import { gpuLayers } from "../../packages/pi-voice/src/local.js";
+import { gpuLayers, localCompute } from "../../packages/pi-voice/src/local.js";
 import {
   createEvent,
   type EventEnvelope,
@@ -15,6 +16,40 @@ import {
 } from "@voice-agent/pi-voice";
 
 describe("local duplex", () => {
+  it("reserves GPU capacity for Qwen3-TTS and rejects incompatible selections", () => {
+    expect(localCompute("auto", 6600, 4, "qwen3_trt").layers).toBe(32);
+    expect(localCompute("auto", 5600, 4, "qwen3_trt").layers).toBe(20);
+    expect(localCompute("low", 6700, 4, "qwen3_trt").layers).toBe(8);
+    expect(localCompute("auto", 4800, 4, "qwen3_trt").layers).toBe(8);
+    expect(() => localCompute("cpu", 6700, 4, "qwen3_trt")).toThrow(/独显/);
+    expect(() => localCompute("auto", 4799, 4, "qwen3_trt")).toThrow(/显存/);
+    expect(() => localCompute("auto", 6600, 70, "qwen3_trt")).toThrow(/独显/);
+  });
+
+  it("never voices a stale preview from the speculative replay rejection cases", async () => {
+    const fixture = new URL("../../evaluation/end_to_end/speculative_cases.tsv", import.meta.url);
+    const cases = readFileSync(fixture, "utf8").trimEnd().split(/\r?\n/).map(line => line.split("\t"))
+      .filter(row => row[5] === "discard");
+    expect(cases.length).toBeGreaterThan(0);
+    for (const [id, , partial, final] of cases) {
+      const transport = new FakeVoiceTransport();
+      let requests = 0;
+      const fail = vi.fn();
+      const chat = localDialogue({ transport }, async (_, _signal, delta) => {
+        delta?.(++requests === 1 ? "这是旧的回答。" : "确认后的新回答。");
+      }, () => {}, fail);
+      await chat.start();
+      transport.emitIncoming("vad.start", "s", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 0 });
+      transport.emitIncoming("asr.preview", "s", { text: partial!, preview_id: id! });
+      transport.emitIncoming("asr.final", "s", { text: final!, audio_start_pts_ms: 0, audio_end_pts_ms: 800, compute_ms: 5 });
+      await Promise.resolve();
+      const speech = transport.sent.filter(e => e.type === "tts.synthesize");
+      expect(speech.map(e => e.payload), id).toMatchObject([{ text: "确认后的新回答。" }]);
+      expect(fail).not.toHaveBeenCalled();
+      chat.stop();
+    }
+  });
+
   it("prepares once, then releases buffered and live deltas only on exact confirmation", async () => {
     const transport = new FakeVoiceTransport();
     let release!: () => void;
@@ -25,19 +60,25 @@ describe("local duplex", () => {
       delta?.("这是剩下的回答。");
     });
     const fail = vi.fn();
-    const chat = localDialogue({ transport }, generate, () => {}, fail);
+    const onTranscript = vi.fn();
+    const chat = localDialogue({ transport, ttsEngine: "qwen3_trt", onTranscript }, generate, () => {}, fail);
     await chat.start();
-    expect(transport.sent[0]?.payload).toMatchObject({ prepare_first_clause: true });
+    expect(transport.sent[0]?.payload).toMatchObject({ prepare_first_clause: true, tts_engine: "qwen3_trt" });
     const text = "请解释这个问题。";
     const spoken = () => transport.sent.filter(e => e.type === "tts.synthesize").map(e => e.payload);
     transport.emitIncoming("vad.start", "s", { vad_prob: 1, speech_start_pts_ms: 0, preroll_included_ms: 0 });
     transport.emitIncoming("asr.preview", "s", { text, preview_id: "p" });
     expect(transport.sent.find(e => e.type === "tts.prepare")?.payload).toEqual({ text: "这是准备好的首句。", preview_id: "p" });
     expect(spoken()).toHaveLength(0);
+    expect(onTranscript).not.toHaveBeenCalled();
     transport.emitIncoming("asr.final", "s", { text, audio_start_pts_ms: 0, audio_end_pts_ms: 800, compute_ms: 5 });
     expect(spoken()).toHaveLength(1);
+    expect(onTranscript).toHaveBeenNthCalledWith(1, expect.objectContaining({ user: text, assistant: "" }));
+    expect(onTranscript).toHaveBeenLastCalledWith(expect.objectContaining({ user: text, assistant: "这是准备好的首句。" }));
     release();
     await vi.waitFor(() => expect(spoken()).toHaveLength(2));
+    expect(onTranscript).toHaveBeenLastCalledWith({ id: onTranscript.mock.calls[0]![0].id, user: text,
+      assistant: "这是准备好的首句。 这是剩下的回答。", interrupted: false });
     expect(generate).toHaveBeenCalledTimes(1);
     expect(fail).not.toHaveBeenCalled();
     chat.stop();
@@ -72,6 +113,10 @@ describe("local duplex", () => {
   });
 
   it("keeps VRAM headroom and honors the selected compute budget", () => {
+    expect(localCompute("auto", 5300, 4).gpuSpeech).toBe(true);
+    expect(localCompute("auto", 5299, 4).gpuSpeech).toBe(false);
+    expect(localCompute("low", 6800, 4).gpuSpeech).toBe(false);
+    expect(localCompute("auto", 6800, 70).gpuSpeech).toBe(false);
     expect(gpuLayers("auto", 6800, 3)).toBe(99);
     expect(gpuLayers("auto", 4000, 20)).toBe(8);
     expect(gpuLayers("low", 6800, 3)).toBe(8);
@@ -85,7 +130,8 @@ describe("local duplex", () => {
     const transport = new FakeVoiceTransport();
     const prompts: string[] = [];
     const fail = vi.fn();
-    const chat = localDialogue({ transport, sessionId: "local", inputDevice: 32, outputDevice: 25 },
+    const onTranscript = vi.fn();
+    const chat = localDialogue({ transport, sessionId: "local", inputDevice: 32, outputDevice: 25, onTranscript },
       async (prompt, _signal, delta) => {
         prompts.push(prompt);
         delta?.("这是第一段回答。");
@@ -102,6 +148,7 @@ describe("local duplex", () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toMatch(/我今天要去北京$/u);
     expect(transport.sent.some(e => e.type === "tts.synthesize")).toBe(false);
+    expect(onTranscript).not.toHaveBeenCalled();
     speak("我今天要去上海。");
     await Promise.resolve();
     expect(prompts[1]).not.toContain("北京");
@@ -113,6 +160,11 @@ describe("local duplex", () => {
     speak("嗯");
     expect(prompts).toHaveLength(2);
     speak("不对，改成杭州。");
+    const turns = new Map(onTranscript.mock.calls.map(([turn]) => [turn.id, turn]));
+    expect([...turns.values()]).toMatchObject([
+      { user: "我今天要去上海。", assistant: "这是第一段", interrupted: true },
+      { user: "不对，改成杭州。", interrupted: false },
+    ]);
     expect(prompts[2]).toContain("这是第一段");
     expect(prompts[2]).not.toContain("后面的内容");
     expect(prompts[2]).toContain("杭州");

@@ -73,6 +73,7 @@ export interface PiVoiceControllerOptions {
   transport?: VoiceTransport;
   onPartial?: (text: string) => void;
   onPreview?: (text: string, prepare: (clause: string) => void) => void;
+  onTranscript?: (turn: { id: string; user: string; assistant: string; interrupted: boolean }) => void;
 }
 
 const DESTRUCTIVE_SHELL_PATTERNS = [
@@ -110,6 +111,7 @@ export class PiVoiceSessionController {
   private readonly pi: Pick<PiExtensionAPI, "sendUserMessage">;
   private readonly onPartial?: (text: string) => void;
   private readonly onPreview?: PiVoiceControllerOptions["onPreview"];
+  private readonly onTranscript?: PiVoiceControllerOptions["onTranscript"];
   private readonly wsUrl: string;
   private readonly apiBase: string;
   private readonly autoSpawnBackend: boolean;
@@ -170,6 +172,7 @@ export class PiVoiceSessionController {
     this.pi = pi;
     this.onPartial = options.onPartial;
     this.onPreview = options.onPreview;
+    this.onTranscript = options.onTranscript;
     const host = process.env.VOICE_AGENT_WS_HOST || "127.0.0.1";
     const port = process.env.VOICE_AGENT_WS_PORT || "8765";
     this.wsUrl = options.wsUrl ?? `ws://${host}:${port}/ws/v1/voice`;
@@ -498,12 +501,22 @@ export class PiVoiceSessionController {
     this.metrics.startTurn(turn);
     this.metrics.mark(turn, { speechEndMs: at, turnCommitMs: at });
     this.history.recordUserTurn(turn, transcript);
+    this.publishTranscript();
     this.requestId = 0;
     this.firstTextSeen = this.latencyTextMarked = false;
     this.toolIds.clear();
     this.latencyTraceId = traceId;
     this.awaitingFirstReply = true;
     this.markLatency("agent_start");
+  }
+
+  private publishTranscript(): void {
+    if (!this.onTranscript) return;
+    const turn = this.history.getTurns().at(-1);
+    if (turn) this.onTranscript({
+      id: turn.turnId, user: turn.userTranscript,
+      assistant: turn.assistantAudibleReply, interrupted: turn.interrupted,
+    });
   }
 
   onProviderRequest(): void {
@@ -695,6 +708,7 @@ export class PiVoiceSessionController {
         } : {}),
       },
     );
+    this.publishTranscript();
   }
 
   private speakSystemPrompt(text: string): void {
@@ -954,6 +968,7 @@ export class PiVoiceSessionController {
     const heardChars = this.cancelActiveSpeech(reason, traceId);
     if (prevTurnId) {
       this.history.markInterrupted(prevTurnId, heardChars);
+      this.publishTranscript();
       this.pendingInterruption = this.history.getTurnSyncSnapshot(prevTurnId) ?? null;
     }
     this.bargeInAwaitingNewUtterance = true;

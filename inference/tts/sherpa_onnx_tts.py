@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -11,6 +12,7 @@ import numpy as np
 import sherpa_onnx
 
 from inference.tts.base import TTSChunk, chunk_pcm16
+from inference.tts.melo_cuda import MeloCudaWorker
 
 
 class SherpaOnnxTTS:
@@ -59,9 +61,29 @@ class SherpaOnnxTTS:
         self.chunk_samples: int = int(self.sample_rate * chunk_ms / 1000)
         self.speed = speed
         self.provider = provider
+        self.worker: MeloCudaWorker | None = None
         self.model_file = model_file
 
+    def enable_cuda(self) -> None:
+        try:
+            self.worker = MeloCudaWorker(self.model_dir, self.sample_rate)
+            self.provider = "cuda"
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Melo CUDA initialization failed, using CPU: %r", exc)
+
+    def close(self) -> None:
+        if self.worker:
+            self.worker.close()
+            self.worker = None
+            self.provider = "cpu"
+
     def generate_pcm16(self, text: str, *, speaker_id: int = 0) -> np.ndarray:
+        if self.worker:
+            try:
+                return self.worker.generate(text, speaker_id)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Melo CUDA failed, retrying on CPU: %r", exc)
+                self.close()
         audio = self._tts.generate(text, sid=speaker_id, speed=self.speed)
         samples = np.asarray(audio.samples, dtype=np.float32)
         return np.clip(samples * 32767.0, -32768, 32767).astype("<i2")
@@ -73,13 +95,12 @@ class SherpaOnnxTTS:
         base_char_start: int = 0,
         speaker_profile: str = "default",
         cancel_event: asyncio.Event | None = None,
-        prepared_pcm: np.ndarray | None = None,
     ) -> AsyncIterator[TTSChunk]:
         cleaned = text.strip()
         if not cleaned:
             return
         t0 = time.perf_counter()
-        wav = prepared_pcm if prepared_pcm is not None else await asyncio.to_thread(self.generate_pcm16, cleaned)
+        wav = await asyncio.to_thread(self.generate_pcm16, cleaned)
 
         async for chunk in chunk_pcm16(
             wav, self.sample_rate, self.chunk_samples, len(cleaned), base_char_start, t0, cancel_event,

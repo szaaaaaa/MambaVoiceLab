@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { llamaCompletion, localDialogue, warmDialogue } from "./local-dialogue.js";
+import type { PiVoiceControllerOptions } from "./voice-session.js";
 
 interface LocalVoiceOptions {
   root: string;
@@ -14,8 +15,10 @@ interface LocalVoiceOptions {
   inputDevice?: number;
   outputDevice?: number;
   compute?: "auto" | "low" | "cpu";
+  localTts?: "melo" | "qwen3_trt";
   signal: AbortSignal;
   status: (text: string) => void;
+  onTranscript?: PiVoiceControllerOptions["onTranscript"];
 }
 
 // Conservative startup budgets for this 4B Q4 model. Never evict other applications.
@@ -24,17 +27,35 @@ export function gpuLayers(mode: LocalVoiceOptions["compute"], freeMiB: number, u
   return mode === "low" || freeMiB < 4300 || utilization >= 45 ? 8 : 99;
 }
 
-async function chooseLayers(mode: LocalVoiceOptions["compute"]) {
-  if (mode === "cpu") return 0;
+export function localCompute(mode: LocalVoiceOptions["compute"], free: number, utilization: number,
+                             tts: LocalVoiceOptions["localTts"] = "melo") {
+  if (tts === "qwen3_trt") {
+    if (mode === "cpu") throw new Error("Qwen3-TTS 需要独显，请选择自动分配或使用 MeloTTS");
+    if (!(free >= 4800) || !(utilization < 70)) {
+      throw new Error("Qwen3-TTS 需要至少 4800 MiB 空闲显存且独显负载低于 70%，请释放独显或选 MeloTTS");
+    }
+    // Leave space for TensorRT, PyTorch prefill and Windows display allocations.
+    const layers = mode === "low" || free < 5600 || utilization >= 45 ? 8 : free < 6450 ? 20 : 32;
+    return { layers, gpuSpeech: true };
+  }
+  const layers = gpuLayers(mode, free, utilization);
+  return { layers, gpuSpeech: layers === 99 && free >= 5300 };
+}
+
+async function chooseCompute(mode: LocalVoiceOptions["compute"], tts: LocalVoiceOptions["localTts"]) {
+  if (mode === "cpu") return localCompute(mode, 0, 0, tts);
+  let stats: string;
   try {
     const { stdout } = await promisify(execFile)("nvidia-smi.exe", [
       "--id=0", "--query-gpu=memory.free,utilization.gpu", "--format=csv,noheader,nounits",
     ], { windowsHide: true, timeout: 2000 });
-    const [free, utilization] = stdout.trim().split(",");
-    return gpuLayers(mode, Number(free), Number(utilization));
+    stats = stdout;
   } catch {
-    return 0;
+    if (tts === "qwen3_trt") throw new Error("无法读取 NVIDIA 独显状态，请检查驱动或使用 MeloTTS");
+    return localCompute(mode, 0, 0);
   }
+  const [free, utilization] = stats.trim().split(",");
+  return localCompute(mode, Number(free), Number(utilization), tts);
 }
 
 function freePort() {
@@ -84,11 +105,14 @@ export async function runLocalVoice(opts: LocalVoiceOptions) {
   for (const file of [model, python]) {
     if (!existsSync(file)) throw new Error("本地对话缺少文件 " + file);
   }
-  const [llm, speech, layers] = await Promise.all([freePort(), freePort(), chooseLayers(opts.compute)]);
+  const localTts = opts.localTts ?? "melo";
+  const trt = localTts === "qwen3_trt";
+  const [llm, speech, { layers, gpuSpeech }] = await Promise.all([freePort(), freePort(), chooseCompute(opts.compute, localTts)]);
   const useCuda = layers > 0 && existsSync(cuda);
   const server = useCuda ? cuda : join(dir, "llama", "llama-server.exe");
   if (!existsSync(server)) throw new Error("本地对话缺少文件 " + server);
-  const labelForDevice = layers === 0 ? "CPU" : layers === 8 ? "CPU + GPU 省显存" : "GPU";
+  const labelForDevice = trt ? `CPU + GPU（${layers} 层） · Qwen3-TTS`
+    : layers === 0 ? "CPU" : layers === 8 ? "CPU + GPU 省显存" : "GPU";
   signal.throwIfAborted();
   const key = randomUUID();
   const lifetime = new AbortController();
@@ -118,22 +142,26 @@ export async function runLocalVoice(opts: LocalVoiceOptions) {
       "--port", String(speech), "--no-access-log"], {
       ...process.env, HF_HOME: join(root, "models", "hf_cache"), HF_HUB_OFFLINE: "1",
       VOICE_AGENT_DISABLE_PI_CLI: "1", VOICE_AGENT_LOAD_HEAVY_MODELS: "1", VOICE_AGENT_PRELOAD_HEAVY_MODELS: "0",
-      VOICE_AGENT_SENSEVOICE_INT8: "1", VOICE_AGENT_ASR_ENGINE: "sensevoice", VOICE_AGENT_DEFAULT_TTS_ENGINE: "melo",
+      VOICE_AGENT_LOCAL_MELO_CUDA: !trt && useCuda && gpuSpeech ? "1" : "0",
+      VOICE_AGENT_LOCAL_QWEN_TTS: trt ? "1" : "0",
+      VOICE_AGENT_SENSEVOICE_INT8: "1", VOICE_AGENT_ASR_ENGINE: "sensevoice", VOICE_AGENT_DEFAULT_TTS_ENGINE: localTts,
     });
     const complete = llamaCompletion(llm, key);
     const [, info] = await Promise.all([
       health(llm, running).then(() => warmDialogue(complete, running)), health(speech, running),
     ]);
-    if (info.models?.asr?.engine !== "sensevoice" || !info.models.asr.backend.startsWith("sherpa-onnx:")
-        || info.models?.tts?.backend !== "sherpa-onnx-melo") {
-      throw new Error("本地 SenseVoice 或 MeloTTS 加载失败，请检查 ONNX 权重");
+    if (info.models?.asr?.engine !== "sensevoice" || !info.models.asr.backend.startsWith("sherpa-onnx:")) {
+      throw new Error("本地 SenseVoice 加载失败，请检查 ONNX 权重");
+    }
+    if (info.models?.tts?.backend !== (trt ? "qwen3-tts-tensorrt" : "sherpa-onnx-melo")) {
+      throw new Error(trt ? "Qwen3-TTS 加载失败，请检查 TensorRT 引擎与显存，或选 MeloTTS" : "MeloTTS 加载失败，请检查 ONNX 权重");
     }
     const base = "127.0.0.1:" + speech;
     let ready = false;
     let label = "正在倾听";
     running.throwIfAborted();
-    chat = localDialogue({ sessionId: opts.sessionId, inputDevice: opts.inputDevice, outputDevice: opts.outputDevice,
-      apiBase: "http://" + base, wsUrl: "ws://" + base + "/ws/v1/voice" }, complete,
+    chat = localDialogue({ sessionId: opts.sessionId, inputDevice: opts.inputDevice, outputDevice: opts.outputDevice, ttsEngine: localTts,
+      onTranscript: opts.onTranscript, apiBase: "http://" + base, wsUrl: "ws://" + base + "/ws/v1/voice" }, complete,
       (text) => {
         if (label === text) return;
         label = text;
