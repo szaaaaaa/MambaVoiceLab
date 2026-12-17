@@ -1,6 +1,6 @@
 # VoiceAgent V2 初期开发与实验路线
 
-> 已归档。以下条目保留原始计划和目标值。当前可用入口见 [开发与微调实验指南](../live/DEVELOPMENT_AND_EXPERIMENTS.md)，评测与验收见 [Benchmark v2.1](../live/VoiceAgent_Benchmark_v2.md)。
+> 已归档。以下条目保留原始计划和目标值。当前可用入口见 [开发与微调实验指南](../live/guides/DEVELOPMENT_AND_EXPERIMENTS.md)，评测与验收见 [Benchmark v2.1](../live/VoiceAgent_Benchmark_v2.md)。
 
 ### Milestone 1：Pi `/voice` 热插拔扩展与 Python 原生音频守护落地（P0）
 - [ ] 实现 `inference/audio_io.py`（WASAPI 16kHz 采集、24kHz 播放队列、Duck/Pause/Resume/Cancel 与精确硬件播放游标上报）及 `server.py` 的 `Controller + Observer` 广播协议。

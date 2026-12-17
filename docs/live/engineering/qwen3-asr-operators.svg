@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1560 1350" width="1560" height="1350" role="img" aria-labelledby="title desc">
+<title id="title">Qwen3-ASR 0.6B 从波形到首个转写 token</title>
+<desc id="desc">从左到右，各列自上而下。第一列是前端卷积，第二列是 18 层双向音频编码器和投影，第三列是 28 层因果识别解码器。两条残差分别跨越注意力和前馈层。</desc>
+<defs>
+<marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8Z" fill="#475e72"/></marker>
+<marker id="jump" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10Z" fill="#0b7b79"/></marker>
+<style>text{font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#142f43;text-anchor:middle}.s{font-size:17px;fill:#385268}.b{font-size:20px;font-weight:600}.t{font-size:24px;font-weight:700}.l{font-size:16px;fill:#46596d}.k{font-size:17px;font-weight:600;fill:#78440c}.h{font-size:32px;fill:white;font-weight:700;text-anchor:start}.sub{font-size:18px;fill:#d5e4f2;text-anchor:start}</style>
+</defs>
+<rect x="0" y="0" width="1560" height="1350" rx="0" fill="#f3f6fa" stroke="none" stroke-width="1.5" />
+<rect x="0" y="0" width="1560" height="112" rx="0" fill="#112e45" stroke="none" stroke-width="1.5" />
+<text x="38" y="48" class="h">Qwen3-ASR 0.6B   /   一段语音如何变成第一个转写 token</text>
+<text x="40" y="85" class="sub">MambaVoiceLab     ·     speech.cpp v0.12.0     ·     单声道 16 kHz，1.60 秒     ·     空上下文，指定中文     ·     按逻辑张量形状标注</text>
+<rect x="24" y="132" width="472" height="1120" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="260" y="174" class="t">01    波形与卷积降采样</text>
+<rect x="544" y="132" width="472" height="1120" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="780" y="174" class="t">02    双向编码与投影</text>
+<rect x="1064" y="132" width="472" height="1120" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="1300" y="174" class="t">03    因果解码与转写</text>
+<rect x="67" y="200" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="225" class="b">PCM → 浮点波形</text>
+<text x="260" y="249" class="s">25,600 个采样点 · 16 位有符号整数</text>
+<path d="M260 264V294" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="296" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="321" class="b">反射填充 → 加窗 → FFT</text>
+<text x="260" y="345" class="s">窗长 400 · 步长 160 · 取 201 个频点</text>
+<path d="M260 360V390" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="392" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="417" class="b">模平方 → Mel 滤波 → 对数压缩</text>
+<text x="260" y="441" class="s">[160, 201] × [201, 128] → [160, 128]</text>
+<path d="M260 456V486" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="488" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="513" class="b">分块与尾部补零</text>
+<text x="260" y="537" class="s">100 + 60 帧 → [2, 1, 128, 100]</text>
+<path d="M260 552V582" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="584" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="609" class="b">Conv 1 → 偏置 → GELU</text>
+<text x="260" y="633" class="s">[2, 480, 64, 50]</text>
+<path d="M260 648V678" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="680" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="705" class="b">Conv 2 → 偏置 → GELU</text>
+<text x="260" y="729" class="s">[2, 480, 32, 25]</text>
+<path d="M260 744V774" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="776" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="801" class="b">Conv 3 → 偏置 → GELU</text>
+<text x="260" y="825" class="s">[2, 480, 16, 13]</text>
+<path d="M260 840V870" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="872" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="897" class="b">换轴、展平 → 线性投影</text>
+<text x="260" y="921" class="s">[2, 13, 7680] → [2, 13, 896]</text>
+<path d="M260 936V966" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="968" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="993" class="b">加块内正弦位置编码</text>
+<text x="260" y="1017" class="s">每块位置 0–12 · [2, 13, 896]</text>
+<path d="M260 1032V1062" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="1064" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="1089" class="b">删掉尾块的 5 个无效位置</text>
+<text x="260" y="1113" class="s">13 + 8 = 21 个位置 → [21, 896]</text>
+<text x="260" y="1174" class="l">卷积顺序   [块数, 通道, 频率, 时间]</text>
+<text x="260" y="1205" class="l">三个卷积均使用 3 × 3 核，步长 2，填充 1</text>
+<path d="M453 1096 H514 V232 H585" fill="none" stroke="#0b7b79" stroke-width="3" stroke-linejoin="round" marker-end="url(#jump)"/>
+<rect x="587" y="200" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="225" class="b">编码器输入 X</text>
+<text x="780" y="249" class="s">21 个位置，每个 896 维</text>
+<rect x="553" y="290" width="454" height="710" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="780" y="314" class="k">重复 18 层   ·   每层权重独立</text>
+<path d="M780 264 V278 H634 V325 H780 V336" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="338" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="363" class="b">LayerNorm → Q / K / V 投影</text>
+<text x="780" y="387" class="s">三路 [21, 896] → [14, 21, 64]</text>
+<path d="M780 402V426" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="428" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="453" class="b">QKᵀ ÷ 8 → 窗口掩码 → Softmax</text>
+<text x="780" y="477" class="s">注意力权重 [14, 21, 21]</text>
+<path d="M780 492V516" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="518" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="543" class="b">乘 V → 拼头 → 输出投影</text>
+<text x="780" y="567" class="s">[14, 21, 64] → [21, 896]</text>
+<path d="M780 582V603" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M780 325H997V624H800" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<circle cx="780" cy="325" r="4" fill="#475e72"/><circle cx="780" cy="624" r="18" stroke="#64748b" stroke-width="2" fill="#fff"/>
+<text x="780" y="631" class="t">+</text>
+<path d="M780 642V675" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="677" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="702" class="b">LayerNorm → 线性层 → GELU</text>
+<text x="780" y="726" class="s">[21, 896] → [21, 3584]</text>
+<path d="M780 741V766" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="768" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="793" class="b">降维投影</text>
+<text x="780" y="817" class="s">[21, 3584] → [21, 896]</text>
+<path d="M780 832V853" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M780 658H997V874H800" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<circle cx="780" cy="658" r="4" fill="#475e72"/><circle cx="780" cy="874" r="18" stroke="#64748b" stroke-width="2" fill="#fff"/>
+<text x="780" y="881" class="t">+</text>
+<path d="M780 892V916" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="918" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="943" class="b">本层输出</text>
+<text x="780" y="967" class="s">[21, 896]  ·  同窗内可双向关注</text>
+<path d="M780 982V1018" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="1020" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="1045" class="b">最终 LayerNorm → 线性层 → GELU</text>
+<text x="780" y="1069" class="s">[21, 896] → [21, 896]</text>
+<path d="M780 1084V1108" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="1110" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="1135" class="b">音频投影 → ASR 解码器空间</text>
+<text x="780" y="1159" class="s">[21, 896] × [896, 1024] → [21, 1024]</text>
+<text x="780" y="1212" class="l">这 21 行为连续向量，尚未选词。</text>
+<path d="M973 1142 H1036 V232 H1105" fill="none" stroke="#0b7b79" stroke-width="3" stroke-linejoin="round" marker-end="url(#jump)"/>
+<rect x="1107" y="200" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="225" class="b">拼入 ASR 的文字提示</text>
+<text x="1300" y="249" class="s">9 行前缀 + 21 行语音 + 9 行后缀</text>
+<rect x="1073" y="290" width="454" height="710" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="1300" y="314" class="k">重复 28 层   ·   每层独立的 K / V</text>
+<path d="M1300 264 V278 H1154 V325 H1300 V336" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="338" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="363" class="b">RMSNorm → Q / K / V 投影</text>
+<text x="1300" y="387" class="s">Q [16, 39, 128] · K、V [8, 39, 128]</text>
+<path d="M1300 402V426" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="428" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="1300" y="453" class="b">Q、K 逐头归一化 → RoPE</text>
+<text x="1300" y="477" class="s">写缓存的内容为旋转后的 K 和原始 V</text>
+<path d="M1300 492V516" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="518" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="543" class="b">因果分组注意力 → 拼头 → 投影</text>
+<text x="1300" y="567" class="s">16 个查询头共享 8 组 K/V · 输出 [39, 1024]</text>
+<path d="M1300 582V603" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1300 325H1517V624H1320" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<circle cx="1300" cy="325" r="4" fill="#475e72"/><circle cx="1300" cy="624" r="18" stroke="#64748b" stroke-width="2" fill="#fff"/>
+<text x="1300" y="631" class="t">+</text>
+<path d="M1300 642V675" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="677" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="702" class="b">RMSNorm → 门控与上投影</text>
+<text x="1300" y="726" class="s">两路 [39, 3072] · SiLU(gate) ⊙ up</text>
+<path d="M1300 741V766" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="768" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="793" class="b">降维投影</text>
+<text x="1300" y="817" class="s">[39, 3072] → [39, 1024]</text>
+<path d="M1300 832V853" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1300 658H1517V874H1320" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<circle cx="1300" cy="658" r="4" fill="#475e72"/><circle cx="1300" cy="874" r="18" stroke="#64748b" stroke-width="2" fill="#fff"/>
+<text x="1300" y="881" class="t">+</text>
+<path d="M1300 892V916" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="918" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="943" class="b">本层输出</text>
+<text x="1300" y="967" class="s">预填充 [39, 1024] · 单步 [1, 1024]</text>
+<path d="M1300 982V1018" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1020" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="1045" class="b">末行 RMSNorm → 词表投影</text>
+<text x="1300" y="1069" class="s">[1, 1024] × [1024, 151936]</text>
+<path d="M1300 1084V1108" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1110" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="1300" y="1135" class="b">Argmax → 首个 token ID</text>
+<text x="1300" y="1159" class="s">后续逐步生成或核对草稿，遇结束标记停止</text>
+<text x="1300" y="1212" class="l">解码后的文字才交给 Qwen4-35B-A3B。</text>
+<text x="780" y="1293" class="s">从左到右阅读，每列自上而下。绕过子层的细线表示残差相加。粗绿色箭头表示张量进入下一列。</text>
+<text x="780" y="1324" class="s">这里的 28 层属于语音识别模型自身。Qwen4 对话模型和 Qwen3-TTS 均在图外。</text>
+</svg>

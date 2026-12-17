@@ -1,18 +1,10 @@
 # MambaVoiceLab 文档索引
 
-先从[项目 README](../README.md)选择对话方式。要了解哪些能力已在本地验证，依次查看[架构演变与下一阶段目标](live/VoiceAgent_PRD.md)、[本地双工对照](live/PI_ALL_QWEN_DUPLEX.md)和 [E02 输入对照实验记录](live/E01_E02.md)。
+## 当前工作
 
-## 当前开发与评测
-
-| 任务 | 入口 |
-| --- | --- |
-| 查阅架构变化、Qwen4 对照、资源目标和研究顺序 | [项目目标与演变](live/VoiceAgent_PRD.md) |
-| 准备本地模型，选择标准、全 Qwen、Ling 或 Qwen4 | [模型目录](../models/README.md) · [部署与实测](live/PI_ALL_QWEN_DUPLEX.md) |
-| 对比语音特征与文字输入，核对依赖和实测结果 | [E02 输入对照](live/E01_E02.md) |
-| 追踪会话、识别预览、合成、播放和取消 | [协议与代码入口](live/PROTOCOL.md) · [开发目录](../README.md#开发入口) |
-| 配置环境、挂载 Pi 扩展、准备训练 | [开发与实验指南](live/DEVELOPMENT_AND_EXPERIMENTS.md) · [数据目录](../data/README.md) |
-| 固定语料、组件 A/B、系统回放与验收 | [Benchmark v2.1](live/VoiceAgent_Benchmark_v2.md) · [协作规范](../AGENTS.md) |
-| 核对故障现象、根因和修复记录 | [问题记录](live/bugs.md) |
+- 使用 Pi 语音功能，见[项目 README](../README.md)和[模型目录](../models/README.md)。
+- 查看[自然语音对话与本地电脑操作的实验计划](live/research/EXPERIMENT_PLAN.md)，了解两条线各自的进度、对照和下一步。开跑前核对[实验规范与记录模板](live/research/EXPERIMENT_PROTOCOL.md)。
+- 查找研究记录、工程实测、开发指南和评测规范，见[现行文档分类索引](live/README.md)。
 
 ## 历史实测与设计
 

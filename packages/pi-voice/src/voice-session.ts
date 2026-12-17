@@ -57,6 +57,7 @@ export interface VoiceTransport {
 }
 
 export interface PiVoiceControllerOptions {
+  sharedTail?: boolean;
   wsUrl?: string;
   apiBase?: string;
   sessionId?: string;
@@ -193,7 +194,7 @@ export class PiVoiceSessionController {
     this.sentenceBuffer = (options.createSpeechBuffer ?? speechBuffer)();
     this.inputDevice = options.inputDevice;
     this.outputDevice = options.outputDevice;
-    this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid" });
+    this.turnManager = new HybridTurnManager({ strategy: options.turnStrategy ?? "hybrid", sharedTail: options.sharedTail });
     this.history = new PlaybackAwareHistory();
     this.metrics = new MetricsCollector();
 
@@ -864,10 +865,11 @@ export class PiVoiceSessionController {
       const p = event.payload as EventPayloadMap["asr.final"];
       if (p.trace_id) this.markLatency("asr_received", p.trace_id);
       const finalText = p.text.trim();
-      const pureStop = isPureStopCommand(finalText);
       const echoReference = this.echoReference;
       const interruptedEarly = this.bargeInTriggeredForCurrentSpeech;
       const canInterrupt = this.canInterruptReply(finalText);
+      const pureStop = isPureStopCommand(finalText) ||
+        ((interruptedEarly || canInterrupt) && this.turnManager.isPlaybackStop(finalText));
       this.clearCurrentSpeech();
       if ((interruptedEarly && !finalText) || (pureStop && this.speechMutedForReply)) {
         if (p.trace_id && finalText) this.markLatency("ignored", p.trace_id);

@@ -153,10 +153,12 @@ def test_mic_consumer_reports_failed_worker(monkeypatch):
 def test_shared_followup_only_trims_initial_silence(enabled, start, offset, expected):
     pytest.importorskip("tensorrt")
     import asyncio
+
     from inference.tts.qwen3_trt_tts import Qwen3TensorRTTTS
 
     engine = object.__new__(Qwen3TensorRTTTS)
     engine.shared_gpu = engine.shared_talker = True
+    engine.fast_start = True
     engine.trim_followup = enabled
     engine._streaming_lock = asyncio.Lock()
     packet = np.zeros(880, dtype=np.float32)
@@ -164,6 +166,7 @@ def test_shared_followup_only_trims_initial_silence(enabled, start, offset, expe
     packet[offset:] = 0.2
 
     def packets(*args, **kwargs):
+        assert kwargs["fast_start"] is (start == 0)
         yield packet, 1000
         yield packet, 1000
 
@@ -178,9 +181,36 @@ def test_shared_followup_only_trims_initial_silence(enabled, start, offset, expe
     assert all(c.char_start == start and c.char_end == start + 3 for c in chunks)
 
 
+@pytest.mark.parametrize("enabled, sizes", [
+    (False, [11, 12, 2]), (True, [10, 12, 3]),
+])
+def test_first_packet_preserves_all_frames(monkeypatch, enabled, sizes):
+    pytest.importorskip("tensorrt")
+    from contextlib import nullcontext
+
+    import torch
+
+    from inference.tts.qwen3_trt_tts import Qwen3TensorRTTTS
+
+    engine = object.__new__(Qwen3TensorRTTTS)
+    engine._stream = SimpleNamespace(cuda_stream=0, wait_stream=lambda _: None, synchronize=lambda: None)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: None)
+    monkeypatch.setattr(torch.cuda, "stream", lambda _: nullcontext())
+    engine.shared_talker = True
+    engine.left_context_frames, engine.chunk_frames = 25, 12
+    engine.upsample_rate, engine.sample_rate = 80, 1000
+    engine._iter_codec_frames = lambda *a, **kw: (torch.tensor([i]) for i in range(25))
+    wave = torch.linspace(.1, .3, 2000)
+    engine._vocode_trt = lambda window, _: wave[:window.size(-1) * 80]
+    parts = [p for p, _ in engine.generate_custom_voice_streaming("测试", fast_start=enabled)]
+    assert [len(p) // 80 for p in parts] == sizes
+    np.testing.assert_array_equal(np.concatenate(parts), wave.numpy())
+
+
 def test_shared_talker_reuses_only_matching_prompt_positions():
     pytest.importorskip("tensorrt")
     import torch
+
     from inference.tts.qwen3_trt_tts import Qwen3TensorRTTTS
 
     engine = object.__new__(Qwen3TensorRTTTS)

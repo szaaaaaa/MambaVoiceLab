@@ -42,7 +42,7 @@
 2. ASR/TTS 评分主要通过小写转换后计算 WER、CER，无法充分处理中文句子中的英文词。部分缺失指标返回 0 或 1，应改为 `null` 并记录有效样本数。
 3. `MetricsCollector` 主要计算打断确认至回复停止的时间，未完整计入用户开始发声到确认打断的等待时间；提前播放及未响应等异常样本须单独计数。
 
-相关源码：[evaluation](https://github.com/szaaaaaa/VoiceAgent/tree/main/evaluation)、[MetricsCollector](https://github.com/szaaaaaa/VoiceAgent/blob/main/packages/metrics/index.ts)、[推测生成控制器](https://github.com/szaaaaaa/VoiceAgent/blob/main/packages/interaction/speculative.ts)、[数据规范](https://github.com/szaaaaaa/VoiceAgent/blob/main/docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)。
+相关源码：[evaluation](https://github.com/szaaaaaa/VoiceAgent/tree/main/evaluation)、[MetricsCollector](https://github.com/szaaaaaa/VoiceAgent/blob/main/packages/metrics/index.ts)、[推测生成控制器](https://github.com/szaaaaaa/VoiceAgent/blob/main/packages/interaction/speculative.ts)、[数据规范](../live/guides/DEVELOPMENT_AND_EXPERIMENTS.md)。
 
 ## 3. 成熟 Benchmark 调研与复用方案
 

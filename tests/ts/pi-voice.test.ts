@@ -935,6 +935,9 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
 
   it("stops during partial speech without resubmitting control words or cancelling echo and backchannels", async () => {
     const cases = [
+      { e09: true, label: "interruption", profile: "headphones", partial: "可以暂停一下吗？", final: "可以暂停一下吗？", at: 430, cancelAt: 430, submit: false },
+      { e09: true, label: "interruption", profile: "headphones", partial: "可以暂停一下吗？", final: "可以暂停一下吗，先查一下天气。", at: 430, cancelAt: 430, submit: true },
+      { e09: true, label: "backchannel", profile: "headphones", partial: "对对，没错", final: "对对，没错。", at: 900, cancelAt: null, submit: false },
       { label: "interruption", profile: "headphones", partial: "停下", final: "停下。", at: 320, cancelAt: 320, submit: false },
       { label: "interruption", profile: "headphones", partial: "等等", final: "等等，把端口改成 8080", at: 320, cancelAt: 320, submit: true },
       { label: "interruption", profile: "headphones", partial: "错字", final: "继续讲缓存的实现", at: 520, cancelAt: 520, submit: true },
@@ -955,7 +958,8 @@ describe("Stage 2: @voice-agent/pi-voice hot-pluggable Pi extension", () => {
       const transport = new FakeVoiceTransport();
       const host = createMockPiHost();
       const sessionId = "stream_replay";
-      const ctrl = createPiVoiceExtension({ transport, sessionId, autoSpawnBackend: false, playbackProfile: item.profile })(host.api);
+      const ctrl = createPiVoiceExtension({ transport, sessionId, autoSpawnBackend: false,
+        sharedTail: "e09" in item, playbackProfile: item.profile })(host.api);
       await ctrl.enable(host.ctx);
       ctrl.onBeforeAgentStart({ type: "before_agent_start", systemPrompt: "" }, host.ctx);
       ctrl.onMessageUpdate({

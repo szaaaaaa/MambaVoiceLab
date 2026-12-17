@@ -13,10 +13,54 @@ from inference.protocol import StreamKind, encode_audio_frame, make_event
 from inference.runtime_manager import InferenceRuntimeManager
 
 
+@pytest.mark.parametrize(("enabled", "engine", "phrase", "weak_frame", "expected", "reason"), [
+    (True, "qwen3_gguf", "你觉得怎么样？", None, 480, "shared_tail"),
+    (False, "qwen3_gguf", "你觉得怎么样？", None, 600, None),
+    (True, "sensevoice", "你觉得怎么样？", None, 600, None),
+    (True, "qwen3_gguf", "你觉得怎么样？", 22, 640, None),
+    (True, "qwen3_gguf", "分布在哪些？", None, 1500, "shared_hold"),
+    (True, "qwen3_gguf", "我想问一下。", None, 1500, None),
+])
+def test_shared_tail_endpoint(monkeypatch, enabled, engine, phrase, weak_frame, expected, reason):
+    monkeypatch.setenv("VOICE_AGENT_SHARED_TAIL", str(int(enabled)))
+    runtime = InferenceRuntimeManager()
+    monkeypatch.setattr(runtime.asr, "_hf_asr_model", object())
+    monkeypatch.setattr(runtime.asr, "active_backend", "fixture")
+    monkeypatch.setattr(runtime.asr, "asr_engine", engine)
+    monkeypatch.setattr(runtime.asr, "_run_asr_step", lambda *_a, **_kw: phrase)
+    monkeypatch.setattr(runtime.vad, "score_frame", lambda pcm: float(pcm[0]) / 10)
+    with TestClient(server.create_app(runtime, audio_daemon=LocalAudioDaemon(headless=True))) as client:
+        with client.websocket_connect("/ws/v1/voice") as ws:
+            def sync():
+                ws.send_json(make_event("latency.sync", "test", {"started": 1}).model_dump())
+                ends = []
+                while (event := ws.receive_json())["type"] != "latency.sync":
+                    if event["type"] == "vad.end":
+                        ends.append(event["payload"].get("shared_tail"))
+                return ends
+
+            ws.send_json(make_event("session.init", "test", {"audio_mode": "local_device",
+                         "turn_strategy": "hybrid"}).model_dump())
+            size = 24 + expected // 20
+            for i in range(size):
+                if i == size - 1:
+                    assert not sync()
+                pcm = np.zeros(320, dtype=np.int16)
+                if i < 24:
+                    pcm[::4] = 1000
+                    pcm[0] = 10
+                elif i - 23 == weak_frame:
+                    pcm[0] = 2
+                ws.send_bytes(encode_audio_frame(stream_kind=StreamKind.MIC_INPUT, seq=i, pts_ms=(i + 1) * 20,
+                              sample_rate=16000, generation_tag=0, pcm16=pcm))
+            assert sync() == [reason]
+
+
 @pytest.mark.parametrize("backend", ["melo", "qwen3_trt"])
 @pytest.mark.parametrize("case", ["match", "revised", "failed", "cancelled"])
 def test_tts_preview_waits_for_confirmation(monkeypatch, case, backend):
     from threading import Event
+
     from inference.tts.sherpa_onnx_tts import SherpaOnnxTTS
 
     runtime = InferenceRuntimeManager()

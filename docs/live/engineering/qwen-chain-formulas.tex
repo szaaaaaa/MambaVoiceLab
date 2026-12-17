@@ -1,0 +1,684 @@
+% !TeX program = xelatex
+% MambaVoiceLab · 2026-12-16 · Select another CJK font if necessary.
+\documentclass[10pt,a4paper]{article}
+\usepackage{amsmath,amssymb,fontspec}
+\setmainfont{Microsoft YaHei}
+\setlength{\textwidth}{510pt}
+\setlength{\textheight}{768pt}
+\setlength{\oddsidemargin}{-28pt}
+\setlength{\topmargin}{-66pt}
+\setlength{\parindent}{0pt}
+\newcommand{\entry}[5]{%
+  \noindent\begin{minipage}[t][88pt][t]{\linewidth}
+  \textbf{#1\quad #2}\par
+  \vspace{3pt}\centerline{\(\displaystyle #3\)}\vspace{4pt}
+  #4\par #5
+  \end{minipage}\par}
+\begin{document}
+\section*{A1\quad 波形与频谱}
+\entry{A1.1}{采样 · PCM16 转浮点}
+  {N=f_sD=16\,000\times1.60=25\,600}
+  {N 为样点总数，$f_s$ 为每秒样点数，D 为录音秒数。}
+  {单声道每点 2 字节，每 20 ms 有 320 点，整段共 51,200 字节。}
+
+\entry{A1.2}{幅度归一与补零}
+  {x_n=\operatorname{clip}\!\left(\frac{u_n}{\max(1,\max_m \lvert u_m\rvert)},-1,1\right)}
+  {u 是转换后的浮点波形，n 是当前样点，m 遍历整段。}
+  {x 为限幅后的波形，短于 8,000 点时在末尾补零。}
+
+\entry{A1.3}{反射填充与乘窗}
+  {a_{t,n}=x^{\mathrm{ref}}_{160t+n-200}\,w_n,\quad 0\le n<400}
+  {t 为分析帧号，n 为窗内位置，w 为窗函数，ref 表示反射。}
+  {a 是加窗帧，步距 160 点，窗宽 400 点，舍末帧后保留 160 帧。}
+
+\entry{A1.4}{实数快速傅里叶变换}
+  {Z_{t,k}=\sum_{n=0}^{399}a_{t,n}\exp\!\left(-\frac{2\pi\mathrm{i}kn}{400}\right)}
+  {Z 为复频谱，i 是虚数单位，k 为频点序号，π 是圆周率。}
+  {保留第 0 到 200 个频点，每帧有 201 个复数。}
+
+\entry{A1.5}{复频谱转功率谱}
+  {P_{t,k}=\lvert Z_{t,k}\rvert^2=(\Re Z_{t,k})^2+(\Im Z_{t,k})^2}
+  {Re 和 Im 分别取实部与虚部，竖线表示复数的模。}
+  {P 为功率谱，每个时频点由一个复数变成一个非负实数。}
+
+\entry{A1.6}{Mel 滤波器组}
+  {M_{t,b}=\sum_{k=0}^{200}P_{t,k}H_{k,b},\quad 0\le b<128}
+  {b 为频带编号，H 为滤波权重，M 为频带能量。}
+  {对每帧的 201 个功率值加权汇总，得到 128 个 Mel 频带。}
+
+\entry{A1.7}{对数压缩}
+  {L_{t,b}=\log_{10}\!\left(\max(M_{t,b},10^{-10})\right)}
+  {L 表示以 10 为底的对数能量，max 取较大值。}
+  {下限防止零能量取对数，较大的能量差被压缩。}
+
+\entry{A1.8}{截断动态范围并缩放}
+  {F=\frac{\max(L,\max_{t,b}L_{t,b}-8)+4}{4}\in\mathbb R^{160\times128}}
+  {F 为输出特征，内层最大值跨越所有帧和频带。}
+  {外层逐元素取较大值，整段峰值变化时旧帧也可能改变。}
+\clearpage
+\section*{A2\quad 三层卷积降采样}
+\entry{A2.1}{换轴、按百帧分块、补零}
+  {F_{160\times128}\longrightarrow X^{(0)}_{2\times1\times128\times100}}
+  {X 的四根轴依次为块、通道、频率、时间，上标为层号。}
+  {前块有 100 帧，后块有 60 帧和 40 帧补零。}
+
+\entry{A2.2}{单个卷积输出位置}
+  {s_{o,f,t}=b_o+\sum_{c,u,v}W_{o,c,u,v}X_{c,2f+u-1,2t+v-1}}
+  {c 和 o 为输入与输出通道，f 和 t 为频率与时间位置。}
+  {卷积核偏移 u、v 各取 0 至 2，W 为核权重，b 为偏置。}
+
+\entry{A2.3}{卷积一 · 步长 2，填充 1}
+  {X^{(1)}=\operatorname{GELU}(s)\in\mathbb R^{2\times480\times64\times50}}
+  {s 为上一式中的卷积和，GELU 为逐元素激活函数。}
+  {每个频率轴和时间轴的长度均减半后向上取整。}
+
+\entry{A2.4}{卷积二 · 展开局部窗口}
+  {X^{(2)}=\operatorname{reshape}\!\left(\operatorname{GELU}(U_{1600\times4320}W_{4320\times480}+b)\right)}
+  {U 每行是一个窗口，含 480 个输入通道各 9 个值。}
+  {共 1,600 个窗口，重排后每块 480 通道、32 频格、25 帧。}
+
+\entry{A2.5}{卷积三 · 合并通道与频率}
+  {X^{(3)}_{2\times480\times16\times13}\longrightarrow R_{26\times7680}}
+  {R 按块和时间排列行，列合并 480 通道与 16 个频格。}
+  {先交换轴，再将两个块的 13 个时间位置展开。}
+
+\entry{A2.6}{无偏置线性投影}
+  {Y_{26\times896}=R_{26\times7680}W_{7680\times896}}
+  {Y 为投影结果，W 是各位置共用的线性权重。}
+  {每个时间位置独立压到 896 维，位置数保持 26。}
+
+\entry{A2.7}{逐块加入正弦位置向量}
+  {\theta_{tj}=t\,10000^{-j/447},\quad p_t=[\sin\theta_{tj},\cos\theta_{tj}]_{j=0}^{447}}
+  {t 是块内位置，j 是频率索引，θ 是角度，p 为位置向量。}
+  {先排 448 个正弦值再排余弦值，将 p 加到 Y 的对应行。}
+
+\entry{A2.8}{裁去补零位置}
+  {T_a=\left\lceil100/8\right\rceil+\left\lceil60/8\right\rceil=13+8=21}
+  {$T_a$ 为有效音频位置数，向上取整对应连续三次降采样。}
+  {从两个块依次保留 13 行和 8 行，送入 A3 的每行宽 896。}
+\clearpage
+\section*{A3\quad 双向音频编码器}
+\entry{A3.1}{逐行层归一化}
+  {U=\gamma\odot\frac{X-\mu}{\sqrt{v+10^{-5}}}+b,\quad X\in\mathbb R^{21\times896}}
+  {μ 和 v 为每行的均值与方差，γ 和 b 为缩放与偏移。}
+  {X 为残差输入，U 为归一化结果，每一层使用自己的参数。}
+
+\entry{A3.2}{三路投影与拆头}
+  {Q=UW_Q+b_Q,\quad K=UW_K+b_K,\quad V=UW_V+b_V}
+  {Q 用于查询，K 用于匹配，V 是被读取的值。}
+  {三路各将 896 维拆为 14 个头，每头宽 64，保留 21 个位置。}
+
+\entry{A3.3}{每头逐对打分}
+  {S_{ij}=\frac{\sum_{k=1}^{64}Q_{ik}K_{jk}}{\sqrt{64}}+M_{ij}}
+  {i 为查询位置，j 为键位置，k 为头内维度，M 为窗口遮罩。}
+  {S 是注意力分数，同一 8 秒窗口内允许双向读取。}
+
+\entry{A3.4}{沿键轴归一化，再汇总值}
+  {P_{ij}=\frac{\exp S_{ij}}{\sum_l\exp S_{il}},\qquad O_i=\sum_jP_{ij}V_j}
+  {l 遍历键位置，P 为权重，O 为单头输出。}
+  {每行权重和为 1，每个查询汇总可见位置的 64 维值。}
+
+\entry{A3.5}{拼头与第一次残差}
+  {Y=X+\operatorname{Concat}(O_1,\ldots,O_{14})W_O+b_O}
+  {此处 O 的下标为头号，Concat 沿特征轴拼接。}
+  {输出投影恢复 896 维，再加原输入 X，得到 Y。}
+
+\entry{A3.6}{归一化、升维与激活}
+  {H=\operatorname{GELU}\!\left(\operatorname{LN}(Y)W_1+b_1\right)\in\mathbb R^{21\times3584}}
+  {LN 为层归一化，$W_1$ 与 $b_1$ 是升维参数，H 是中间特征。}
+  {GELU 的逐元素定义见图底，位置之间不在这一步交换信息。}
+
+\entry{A3.7}{降维与第二次残差}
+  {X'=Y+HW_2+b_2,\quad W_2\in\mathbb R^{3584\times896}}
+  {$W_2$ 与 $b_2$ 是降维参数，$X'$ 是本层输出。}
+  {未到第 18 层时，将输出作为下一层的 X。}
+
+\entry{A3.8}{最终层归一化}
+  {E=\operatorname{LN}(X'_{18})\in\mathbb R^{21\times896}}
+  {E 为音频编码，18 表示最后一层。}
+  {每个位置都能包含同窗其他位置的信息。}
+\clearpage
+\section*{A4\quad 音频接入识别解码器}
+\entry{A4.1}{音频投影到识别解码器}
+  {A=\operatorname{GELU}(EW_1+b_1)W_2+b_2\in\mathbb R^{21\times1024}}
+  {E 为音频编码，A 为投影后的连续音频向量。}
+  {第一层保持 896 维，第二层升至 1,024 维。}
+
+\entry{A4.2}{拼接识别提示}
+  {X=[E_{\mathrm{pre}};A;E_{\mathrm{post}}]\in\mathbb R^{(9+21+9)\times1024}}
+  {pre、post 为文字前后缀嵌入，分号表示沿位置轴拼接。}
+  {中文、无额外背景文字，主机将 21 行音频直接放入提示。}
+
+\entry{A4.3}{解码层起点 · 均方根归一化}
+  {U=\operatorname{RMS}(X)=\frac{\gamma\odot X}{\sqrt{\operatorname{mean}(X^2)+10^{-6}}}}
+  {γ 是学习到的缩放，mean 沿每行特征轴取均值。}
+  {从此处到 A5 第二次残差重复 28 层。}
+
+\entry{A4.4}{查询与键值分组}
+  {Q_{16\times39\times128},\quad K_{8\times39\times128},\quad V_{8\times39\times128}}
+  {三者由 U 分别右乘查询、键、值权重得到。}
+  {依次为头数、位置数、头宽，两个查询头共用一组键值。}
+
+\entry{A4.5}{头内归一化与旋转}
+  {Q'=R_\theta\operatorname{RMS}(Q),\quad K'=R_\theta\operatorname{RMS}(K)}
+  {R 表示按当前位置角度 θ 旋转一对通道，见图底。}
+  {旋转后的查询和键带有位置信息，值向量保持原样。}
+
+\entry{A4.6}{向缓存写入当前位置}
+  {K_{\rm cache}[p]\gets K'_p,\qquad V_{\rm cache}[p]\gets V_p}
+  {p 为位置编号，cache 为当前层的历史缓冲区。}
+  {28 层保存两份 FP16 键值，每个位置共 112 KiB。}
+
+\entry{A4.7}{因果分组注意力}
+  {O=\operatorname{softmax}\!\left(\frac{Q'{K'}^\top}{\sqrt{128}}+M\right)V}
+  {M 为因果遮罩，未来位置加负无穷，O 为各头输出。}
+  {softmax 沿键轴归一化，逻辑分数每头有 39 行和 39 列。}
+
+\entry{A4.8}{拼头投影与第一次残差}
+  {Y=X+\operatorname{Concat}(O)W_O,\quad W_O\in\mathbb R^{2048\times1024}}
+  {将 16 个头拼成 2,048 维，投影后与 X 相加。}
+  {输出 Y 保留 39 个位置，进入 A5 同一层的前馈部分。}
+\clearpage
+\section*{A5\quad 识别前馈与转写}
+\entry{A5.1}{前馈前的归一化}
+  {U=\operatorname{RMS}(Y)\in\mathbb R^{39\times1024}}
+  {Y 是 A4 的第一次残差结果，U 是前馈输入。}
+  {保留原来的 Y 供第二次相加。}
+
+\entry{A5.2}{门控与上投影}
+  {g=\operatorname{SiLU}(UW_g),\qquad v=UW_u}
+  {g 为激活后的门，v 为上投影结果，两个 W 独立。}
+  {每路从 1,024 维扩展到 3,072 维。}
+
+\entry{A5.3}{逐元素相乘与降维}
+  {H=(g\odot v)W_d,\quad W_d\in\mathbb R^{3072\times1024}}
+  {下标 d 表示降维，H 是本层前馈输出。}
+  {同一行相同通道的门和值相乘，再投影回 1,024 维。}
+
+\entry{A5.4}{第二次残差与层间反馈}
+  {X'=Y+H}
+  {$X'$ 为解码层输出，层数未满时回到 A4 的归一化步骤。}
+  {第 28 层后只需最后一行来预测下一个 token。}
+
+\entry{A5.5}{最终归一化与词表投影}
+  {\ell=\operatorname{RMS}(X'_{\rm last})E_{\rm tok}^{\top}\in\mathbb R^{1\times151936}}
+  {last 表示末行，E 是共享词嵌入表，$\ell$ 为各候选的原始分数。}
+  {每列对应识别词表里的一个 token。}
+
+\entry{A5.6}{普通单步贪心选择}
+  {r=\arg\max_j\ell_j,\qquad x_{\rm next}=E_{\rm tok}[r]}
+  {r 是最高分的词表编号，j 遍历词表，next 是下一步输入。}
+  {未结束时追加一行，第一步新查询可读到 40 个位置。}
+
+\entry{A5.7}{同一请求内的缓存复用}
+  {B_{\rm used}=39\cdot112\,\mathrm{KiB}\approx4.27\,\mathrm{MiB}}
+  {B 表示此例有效键值占用，实际预留 512 槽约 56 MiB。}
+  {下次请求重新编码音频，可携带上一版草稿核对。}
+
+\entry{A5.8}{转写交接 · ASR 到 Pi}
+  {s_{\rm user}=\operatorname{Decode}(r_1,\ldots,r_m)}
+  {m 是已选 token 数，Decode 将这串编号还原为文字。}
+  {部分转写、预览与定稿送入会话层，识别向量和缓存不随行。}
+\clearpage
+\section*{B1\quad 词表与哈希查表}
+\entry{B1.1}{重新分词}
+  {r_{1:T}=\operatorname{Tokenize}(s_{\rm prompt})}
+  {s 是系统指令、历史、本轮转写和助手标记拼成的提示。}
+  {r 为本批 ID，T 为新位置数，常规逐步生成时只有一行。}
+
+\entry{B1.2}{普通词表与历史编号}
+  {X_0=E[r_t],\quad E\in\mathbb R^{248320\times2048}}
+  {t 为当前位置，E 是词表，$X_0$ 是查出的嵌入。}
+  {另取前两个编号，前驱遇到结束标记时截断。}
+
+\entry{B1.3}{二元与三元哈希}
+  {h_n=\mathop{\mathrm{XOR}}_{j=0}^{n-1}(r_{t-j}m_j),\quad n\in\{2,3\}}
+  {n 是连续编号个数，j 为向前偏移，m 是位置乘数。}
+  {XOR 按位异或，每种长度有 8 个查表头。}
+
+\entry{B1.4}{CPU 按行读取 PLE 大表}
+  {a_l=(h_n\bmod v_l)+o_l,\quad e=\operatorname{Concat}_l D[a_l]}
+  {l 是头号，v 为头词表大小，o 是偏移，a 为表 D 的行号。}
+  {表有 160,003,584 行，每次拼 16 行各 128 维，表约 10.73 GiB。}
+
+\entry{B1.5}{第二层入口的键值投影}
+  {K=eW_K\in\mathbb R^{T\times4\times2048},\quad V=eW_V\in\mathbb R^{T\times2048}}
+  {e 为哈希嵌入，K 分成四路，V 为共享值。}
+  {普通嵌入复制为四路进入第一层，仅第二层注入 PLE。}
+
+\entry{B1.6}{每路计算独立的门}
+  {s_i=\frac{\langle\operatorname{RMS}(X_i),\operatorname{RMS}(K_i)\rangle}{\sqrt{2048}},\quad U_i=\sigma(\operatorname{sgn}(s_i)\sqrt{\max(\lvert s_i\rvert,10^{-6})})V}
+  {i 表示残差路号，尖括号为点积，sgn 取符号，σ 为 sigmoid。}
+  {X 是入口残差，s 为匹配分数，U 是门控后的共享值。}
+
+\entry{B1.7}{逐通道膨胀卷积}
+  {C_t=\sum_{j=0}^{3}w_j\odot\operatorname{RMS}(U_{t-9+3j})}
+  {w 为各通道卷积权重，j 为核内偏移，C 为卷积结果。}
+  {取当前及早 3、6、9 个位置的值，跨批保留 9 个位置。}
+
+\entry{B1.8}{四路进入主干}
+  {X\gets X+U+\operatorname{SiLU}(C),\quad X\in\mathbb R^{T\times4\times2048}}
+  {此式只在第二层入口执行，其他层直接读取当前 X。}
+  {四路都保留，随后进入 B2 的时间混合与专家混合。}
+\clearpage
+\section*{B2\quad 四路残差与层次结构}
+\entry{B2.1}{每路独立归一化}
+  {N_i=\operatorname{RMS}(X_i),\quad N=[N_1,N_2,N_3,N_4]}
+  {i 为路号，N 沿特征轴拼接四个归一化向量。}
+  {每路宽 2,048，拼接后每位置有 8,192 个值。}
+
+\entry{B2.2}{分离低秩向量与写回门}
+  {[u,a]=\tfrac14 NW,\quad W\in\mathbb R^{8192\times260}}
+  {u 的 256 维控制读出，a 的 4 维控制写回。}
+  {同一次投影的输出按最后一维切成两部分。}
+
+\entry{B2.3}{读出单路向量}
+  {G=\operatorname{reshape}(\operatorname{SiLU}(u)W_{\rm up}),\quad x=\tfrac14\sum_{i=1}^4N_i\odot\sigma(G_i)}
+  {G 为上投影得到的四组特征门，x 为门控平均值。}
+  {读出宽度 2,048，时间混合与专家混合各用一套参数。}
+
+\entry{B2.4}{按层号选择一种时间混合}
+  {y=\begin{cases}\operatorname{GDN}(x)&l\bmod4\ne0\\\operatorname{QSA}(x)&l\bmod4=0\end{cases}}
+  {l 从第 1 层数到第 40 层，mod 表示取余。}
+  {GDN 见 B3a，QSA 见 B3b，只有所选分支产生 y。}
+
+\entry{B2.5}{第一次写回}
+  {X_i\gets X_i+2\sigma(a_i)y}
+  {$a_i$ 是第 i 路写回门的原值，y 是单路时间混合输出。}
+  {每路一个标量，控制本次增量的大小。}
+
+\entry{B2.6}{重新读出并调用专家}
+  {(\tilde x,\tilde a)=\operatorname{Mix}_{\rm ff}(X),\quad z=\operatorname{MoE}(\tilde x)}
+  {Mix 重做上方的归一化和门控读出，波浪号表示新的结果。}
+  {ff 表示前馈子层，MoE 在 B4 展开，z 是专家合成结果。}
+
+\entry{B2.7}{第二次写回与层间传递}
+  {X_i\gets X_i+2\sigma(\tilde a_i)z}
+  {更新后的 X 是下一层输入，写回门由前馈子层单独计算。}
+  {每组前三层用递推，第四层用注意力，重复 10 组。}
+
+\entry{B2.8}{第 40 层后的四路输出}
+  {X^{(40)}\in\mathbb R^{T_{\rm out}\times4\times2048}}
+  {上标为层号，T 的 out 下标表示需输出的位置数。}
+  {进入 B4 最终混合器，Pi 常规路径不启用额外 NextN 层。}
+\clearpage
+\section*{B3a\quad 门控递推}
+\entry{B3a.1}{两条独立线性投影}
+  {[P,Z]=xW_{qkvz},\quad [b,\alpha]=xW_{\beta\alpha}}
+  {P 含查询、键和值共 8,192 维，Z 是 4,096 维输出门。}
+  {b 和 α 各 32 维，分别控制更新强度与历史衰减。}
+
+\entry{B3a.2}{只对查询、键、值做卷积}
+  {C_t=\operatorname{SiLU}\!\left(\sum_{j=0}^3 w_j\odot P_{t-3+j}\right)}
+  {t 表示当前时间位置，w 是四个核位置各自的通道权重。}
+  {C 读取前三个历史位置及当前位置，输出门不经过卷积。}
+
+\entry{B3a.3}{拆头与向量归一化}
+  {q\gets\frac q{\sqrt{\sum_i q_i^2+\varepsilon}},\qquad k\gets\frac k{\sqrt{\sum_i k_i^2+\varepsilon}}}
+  {q、k、v 从 C 拆出，i 为头内通道，ε 防止分母为零。}
+  {查询与键各 16 头，值有 32 头，每头 128 维。}
+
+\entry{B3a.4}{控制写入与遗忘}
+  {\beta=\sigma(b),\quad g=\exp\!\left(A\ln(1+\exp(\alpha+d))\right)}
+  {β 为更新强度，g 是保留比例，A 是负系数，d 是学习偏置。}
+  {每个值头有独立的两个标量，ln 表示自然对数。}
+
+\entry{B3a.5}{先衰减，再预测}
+  {D=gS_{\rm old},\quad \hat v=D^\top k}
+  {S 是此头的历史矩阵，D 为衰减结果，帽号表示预测。}
+  {每头状态有 128 行和 128 列，用当前键预测对应的值。}
+
+\entry{B3a.6}{用误差的外积纠正记忆}
+  {\delta=\beta(v-\hat v),\qquad S_{\rm new}=D+k\delta^\top}
+  {v 是当前值，δ 是加权误差，new 表示更新后。}
+  {外积在第 i 行第 j 列写入键分量与误差分量的乘积。}
+
+\entry{B3a.7}{用查询读出最新状态}
+  {o=\frac{S_{\rm new}^\top q}{\sqrt{128}}}
+  {o 是单头输出，下一位置继续读取更新后的状态。}
+  {30 层各 32 张 FP32 状态矩阵共 60 MiB，卷积历史另计。}
+
+\entry{B3a.8}{门控与拼头后回到 B2}
+  {y=\operatorname{Flatten}(\operatorname{RMS}(o)\odot\sigma(Z))W_O}
+  {Z 为输出门，Flatten 将所有头的通道合并。}
+  {将 4,096 维投影回 2,048 维，供四路残差第一次写回。}
+\clearpage
+\section*{B3b\quad 索引与分组注意力}
+\entry{B3b.1}{索引与主注意力并行}
+  {\bar k_b=\tfrac14\sum_{j=0}^3 k^{\rm idx}_{4b+j},\quad k_b^*=R_\theta\operatorname{RMS}(\bar k_b)}
+  {idx 为索引支路，b 为块号，星号表示已归一化并旋转。}
+  {每 4 个位置汇总一个索引键，索引查询也做归一化和旋转。}
+
+\entry{B3b.2}{索引块打分}
+  {s_b=\frac{\sum_{h=1}^{4}\max(0,\langle q_h^*,k_b^*\rangle)}{\sqrt{128}}+M_b}
+  {h 为索引头号，每头 128 维，M 为块可见性遮罩。}
+  {s 是查询对第 b 块的分数，负的头内积按零处理。}
+
+\entry{B3b.3}{展开选中块的原始位置}
+  {\mathcal I=\operatorname{TopK}(s,\min(B,2048/4))}
+  {B 是候选完整块数，集合 I 记录入选的块编号。}
+  {至多 512 个完整块，另加至多 3 个尾项，生成位置遮罩。}
+
+\entry{B3b.4}{主查询、输出门和键值}
+  {[Q,G]=xW_{QG},\qquad K=xW_K,\quad V=xW_V}
+  {Q 与门 G 按头交错拆开，各 16 头，K 与 V 各 2 头。}
+  {每头 256 维，8 个查询头共享一组键值。}
+
+\entry{B3b.5}{逐头归一化与部分旋转}
+  {Q'=R_{\theta,64}\operatorname{RMS}(Q),\quad K'=R_{\theta,64}\operatorname{RMS}(K)}
+  {旋转算子的 64 表示每头参与 IMRoPE 的维度数。}
+  {V 不旋转，G 留在当前步调制输出。}
+
+\entry{B3b.6}{量化历史状态}
+  {B_{KV}=10\cdot4096\cdot2\cdot2\cdot256\cdot\tfrac{34}{32}\ \mathrm{B}}
+  {两份键值各有两个头，Q8\_0 每 32 个值占 34 字节。}
+  {主键值共 42.50 MiB，另有约 10.63 MiB 索引键缓存。}
+
+\entry{B3b.7}{在可见位置上聚合}
+  {O=\operatorname{softmax}\!\left(\frac{Q'{K'}^\top}{16}+M\right)V}
+  {M 合并选块条件与因果遮罩，16 是头宽 256 的平方根。}
+  {O 是每个查询头读取的值，权重沿键位置归一化。}
+
+\entry{B3b.8}{门控输出回到 B2}
+  {y=(\operatorname{Concat}(O)\odot\sigma(G))W_O}
+  {G 逐个特征控制拼头结果，输出权重为 W 的 O 分支。}
+  {每个位置从 4,096 维回到 2,048 维，作为第一次写回的增量。}
+\clearpage
+\section*{B4\quad 专家混合与回答}
+\entry{B4.1}{每个位置独立路由}
+  {p=\operatorname{softmax}(xW_r),\quad W_r\in\mathbb R^{2048\times256}}
+  {此处 x 是 B2 第二次读出，r 表示路由器。}
+  {p 为当前位置对 256 个候选专家的概率。}
+
+\entry{B4.2}{保留八个专家并归一化}
+  {I=\operatorname{TopK}(p,8),\qquad\lambda_i=\frac{p_i}{\sum_{j\in I}p_j}}
+  {I 是选中的专家编号集合，λ 是重新归一化后的权重。}
+  {这八个权重之和为 1，另有一个共享专家。}
+
+\entry{B4.3}{单个专家的门控前馈}
+  {e_i=(\operatorname{SiLU}(xW_{g,i})\odot xW_{u,i})W_{d,i}}
+  {g、u、d 分别为门控、上投影和降维，i 是专家编号。}
+  {两个分支各升至 512 维，逐元素相乘后回到 2,048 维。}
+
+\entry{B4.4}{路由支路与共享支路}
+  {R=\sum_{i\in I}\lambda_i e_i,\qquad H=\sigma(xw)e_{\rm shared}}
+  {R 是八个专家的加权和，H 是被单独门控的共享专家。}
+  {w 将输入投影为一个标量，shared 表示每个位置都计算。}
+
+\entry{B4.5}{每层专家输出返回 B2}
+  {z=R+H}
+  {z 是两路结果之和，送到 B2 的第二次写回。}
+  {上面五步每层执行，下面三步只在主干结束后执行。}
+
+\entry{B4.6}{最终读出最后位置}
+  {h=\tfrac14\sum_{i=1}^{4}N_i\odot\sigma(G_i)\in\mathbb R^{1\times2048}}
+  {末位置的 N 和 G 按 B2 的方法用最终混合器单独计算。}
+  {低秩宽度 256，无写回分支，h 是送入词表的向量。}
+
+\entry{B4.7}{词表投影与采样}
+  {\ell=hW_{\rm vocab}\in\mathbb R^{1\times248320},\quad r\sim\operatorname{Sample}(\ell)}
+  {vocab 表示输出词表，$\ell$ 是分数，r 是采样得到的新编号。}
+  {未结束则编号回到 B1，使用已有状态，最多生成 144 个。}
+
+\entry{B4.8}{增量解码与分段}
+  {s_{\rm seg}=\operatorname{Split}(\operatorname{Filter}(\operatorname{Decode}(r_{1:m})))}
+  {m 为已生成编号数，Filter 过滤标记与代码块，Split 按标点切分。}
+  {交给 C1 的是可读语段和控制信息，h 留在语言模型内。}
+\clearpage
+\section*{C1\quad 语段与音色条件}
+\entry{C1.1}{语段重新分词}
+  {r_{1:N}=\operatorname{Tokenize}_{\rm TTS}(s_{\rm seg}),\quad N=8}
+  {s 是提交的语段，r 是正文编号，N 为正文 token 数。}
+  {本例假定正文 8 个 token，未提供参考录音或表达指令。}
+
+\entry{C1.2}{文字与编码条件查表}
+  {E_{\rm text}\in\mathbb R^{151936\times2048},\quad E_0\in\mathbb R^{3072\times1024}}
+  {文字表在 CPU 上，只把用到的行送到 GPU。}
+  {编码表 $E_0$ 用于语言、音色与首码，中文 2055，Vivian 3065。}
+
+\entry{C1.3}{投影文字嵌入}
+  {L_i=\operatorname{SiLU}(E_{\rm text}[r_i]W_1+b_1)W_2+b_2}
+  {i 是正文位置，L 是投影后的文字，两个线性层均有偏置。}
+  {第一层保持 2,048 维，第二层输出 1,024 维。}
+
+\entry{C1.4}{构造前九个位置}
+  {X_{\rm pre}=[R;P_{\rm txt}+C;B_{\rm txt}+P_{\rm code}]}
+  {R 为三行角色头，C 为五行控制与音色条件，分号用于拼接。}
+  {P 是填充向量，B 是开始向量，txt 和 code 区分文字与编码。}
+
+\entry{C1.5}{加入正文与结尾}
+  {X_{\rm tail}=[L+P_{\rm code};D_{\rm txt}+P_{\rm code};P_{\rm txt}+B_{\rm code}]}
+  {D 是文字结束向量，L 每一行都叠加编码填充。}
+  {最后位置叠加编码开始向量，提示中包含完整的当前语段。}
+
+\entry{C1.6}{预填充长度}
+  {P=N+3+5+1+1+1=19,\quad 0<P<512}
+  {这里 P 是提示总行数，每行 1,024 维。}
+  {冷提示顺序执行 19 次单步引擎，末行给出首帧分数。}
+
+\entry{C1.7}{复用连续相同的前缀}
+  {c=\max\{k:0\le k<P,\ X_{1:k}=X^{\rm old}_{1:k}\}}
+  {X 由前缀与正文尾部拼成，old 指上一次提示，c 是复用行数。}
+  {只比较双方都有的行，最后一行重算，换段不延续上段声帧。}
+
+\entry{C1.8}{逐位置送入 Talker}
+  {x_p\in\mathbb R^{1\times1\times1024},\quad p=0,\ldots,P-1}
+  {p 为从零开始的缓存位置，x 是当前行，前缀命中时跳过旧行。}
+  {预填充结束后，输入改为 C3 返回的跨帧反馈向量。}
+\clearpage
+\section*{C2\quad Talker 时间递推}
+\entry{C2.1}{每层先归一化}
+  {u=\frac{\gamma\odot x}{\sqrt{\operatorname{mean}(x^2)+10^{-6}}}}
+  {x 是当前输入，γ 为学习缩放，u 为归一化结果。}
+  {沿 1,024 个通道取均值，保留 x 作为残差。}
+
+\entry{C2.2}{三路投影并分头}
+  {Q=R_\theta\operatorname{RMS}(uW_Q),\quad K=R_\theta\operatorname{RMS}(uW_K),\quad V=uW_V}
+  {查询 Q 有 16 个头，键 K 与值 V 各 8 个头，每头 128 维。}
+  {先拆头，查询和键再逐头归一化并做位置旋转。}
+
+\entry{C2.3}{拼接历史与当前槽}
+  {K^*=[K_{\rm hist};K],\qquad V^*=[V_{\rm hist};V]}
+  {hist 是 512 个历史槽，星号指沿时间轴追加当前行。}
+  {临时长度 513，遮罩只放开有效历史与最后的当前槽。}
+
+\entry{C2.4}{分组查询注意力}
+  {A=\operatorname{softmax}\!\left(\frac{Q(K^*)^\top}{\sqrt{128}}+M\right),\quad O=AV^*}
+  {M 为遮罩，A 为每个查询头对 513 槽的权重。}
+  {两个查询头共享一组键值，沿键轴以 FP32 计算 softmax。}
+
+\entry{C2.5}{拼头与第一次残差}
+  {y=x+\operatorname{Concat}(O)W_O,\quad u'=\operatorname{RMS}(y)}
+  {拼头后宽 2,048，输出投影还原到 1,024 维。}
+  {y 为第一次残差结果，$u'$ 是前馈层输入。}
+
+\entry{C2.6}{门控前馈与第二次残差}
+  {x'=y+\left(\operatorname{SiLU}(u'W_g)\odot u'W_u\right)W_d}
+  {g 和 u 下标分别标记门控与上投影，d 标记降维。}
+  {两路各 3,072 维，乘后回到 1,024 维，重复 28 层。}
+
+\entry{C2.7}{写入缓存并读出末层}
+  {h=\operatorname{RMS}(x'_{28}),\qquad \ell=hW_{\rm code}\in\mathbb R^{1\times3072}}
+  {h 为最后隐藏向量，$\ell$ 为首码分数，当前各层键值写到 p。}
+  {键和值各 28 层、8 头、512 槽、128 维，BF16 共 56 MiB。}
+
+\entry{C2.8}{首码采样与终止}
+  {c_0\sim\operatorname{Sample}(\ell),\quad c_0\in\{0,\ldots,2047\}\cup\{\mathrm{EOS}\}}
+  {首码为 $c_0$，至少两帧才允许结束标记 2150，结束不送声码器。}
+  {温度 0.9，取前 50 项，重复惩罚 1.05，将首码与 h 送到 C3。}
+\clearpage
+\section*{C3\quad 帧内预测与跨帧反馈}
+\entry{C3.1}{将隐藏向量和首码嵌入拼接}
+  {U=[h;E_0[c_0]]\in\mathbb R^{1\times2\times1024}}
+  {h 是生成首码时的隐藏向量，$E_0$ 取出首码对应的嵌入。}
+  {沿时间轴拼成两个位置，开始当前帧的预测。}
+
+\entry{C3.2}{五层因果 Transformer}
+  {H=\operatorname{Transformer}_{5}(U;\mathcal K,\mathcal V)}
+  {H 是五层后的输出，花体 K 和 V 为本帧独立缓存。}
+  {初次对两个位置做因果注意力，后续一次追加一个位置。}
+
+\entry{C3.3}{第 j 个码本的投影}
+  {z_j=\operatorname{RMS}(H_{\rm last})W_j,\quad I_j=\operatorname{TopK}(z_j/0.9,50)}
+  {j 从 1 到 15，last 为当前最后位置，z 是 2,048 项分数。}
+  {每个码本有自己的输出头，集合 I 保存候选原编号。}
+
+\entry{C3.4}{Gumbel 采样}
+  {G_i=-\ln(-\ln u_i),\quad c_j=\arg\max_{i\in I_j}(z_{j,i}/0.9+G_i)}
+  {u 为零到一之间的均匀随机数，G 是加入候选分数的噪声。}
+  {i 为候选编号，选择加噪后分数最高的原编号作为当前码。}
+
+\entry{C3.5}{查表并累加嵌入}
+  {S_0=0,\quad S_j=S_{j-1}+E_j[c_j]}
+  {E 是对应码本嵌入表，S 为已生成残差码的嵌入和。}
+  {未满 15 码时追加刚查出的嵌入，帧内缓存从 2 个位置增至 16 个。}
+
+\entry{C3.6}{同一帧的两个输出}
+  {C_t=(c_0,\ldots,c_{15}),\qquad x_{\rm next}=E_0[c_0]+S_{15}+P_{\rm txt}}
+  {t 是声帧号，C 是同一帧的 16 个整数，P 为文字填充向量。}
+  {整数送 C4，向量 x 送回 C2，两条分支使用不同的数据。}
+
+\entry{C3.7}{下一帧反馈与长度上限}
+  {F_{\rm gen}\le\min(400,512-P)}
+  {此处 P 表示提示长度，F 是本段最多可生成的实际帧数。}
+  {未结束则用反馈向量继续 Talker，产生新隐藏向量和首码。}
+
+\entry{C3.8}{将帧按时间堆叠}
+  {C_{\rm window}\in\mathbb Z^{1\times16\times F}}
+  {window 表示当前解码窗口，F 为同段历史和新增帧数。}
+  {达到分包目标即交给声码器，结束时送出余帧。}
+\clearpage
+\section*{C4\quad 码本反量化与时序解码}
+\entry{C4.1}{左侧历史、新帧与补位}
+  {F_{\rm ctx}+F_{\rm new}+F_{\rm pad}=64}
+  {ctx 是历史，new 是新增帧，pad 是右侧补零，历史至多 25 帧。}
+  {首包 0、11、53 帧，第二包 11、8、45 帧，索引类型 int64。}
+
+\entry{C4.2}{还原码本行}
+  {D_j[c]=\frac{S_j[c]}{\max(n_j[c],\varepsilon)}}
+  {j 表示码本号，c 为所选行，S 是累计嵌入，n 是累计使用量。}
+  {D 为还原后的码本，每路 2,048 行，每行 256 维。}
+
+\entry{C4.3}{首码与其余码分别解码}
+  {a=D_0[c_0],\qquad b=\sum_{j=1}^{15}D_j[c_j]}
+  {a 是首码向量，b 是其余十五个码本的向量和。}
+  {每个时刻分成两组，每组宽 256。}
+
+\entry{C4.4}{两支独立投影后相加}
+  {H=W_0a+W_1b,\quad H_{\rm window}\in\mathbb R^{1\times512\times64}}
+  {W 是两组核宽 1 的卷积权重，a、b 按列向量记。}
+  {相加后再用核宽 3 的因果卷积扩展至 1,024 个通道。}
+
+\entry{C4.5}{转置、投影与拆头}
+  {X_{1\times64\times512}=\operatorname{Transpose}(H_{\rm conv})W_{\rm in}+b_{\rm in}}
+  {conv 表示前置卷积结果，in 为输入投影，X 按时间在前排列。}
+  {八层均先归一化并投影，查询、键、值各 16 头，每头 64 维。}
+
+\entry{C4.6}{注意力与通道缩放}
+  {O=\operatorname{softmax}(QK^\top/8+M)V,\quad Y=X+\gamma_1\odot(\operatorname{Concat}(O)W_O)}
+  {Q 与 K 已做旋转，M 为因果遮罩，$\gamma_1$ 为逐通道学习缩放。}
+  {注意力输出投影回 512 维，Y 为第一次残差结果。}
+
+\entry{C4.7}{门控前馈与第二次缩放}
+  {X'=Y+\gamma_2\odot\operatorname{SwiGLU}(\operatorname{RMS}(Y))}
+  {$\gamma_2$ 缩放前馈结果，SwiGLU 使用 B4 中的门控乘法。}
+  {中间宽 1,024，再降到 512，按窗口重算，不跨包保留键值。}
+
+\entry{C4.8}{归一化、输出投影与换轴}
+  {Z=\operatorname{Transpose}(\operatorname{RMS}(X'_8)W_{\rm out}+b_{\rm out})}
+  {下标 8 指最后一层，out 为输出投影。}
+  {Z 的轴依次是批次、通道、时间，单批次 1,024 通道、64 帧。}
+\clearpage
+\section*{C5\quad 上采样与播放}
+\entry{C5.1}{两级转置卷积}
+  {y_{2t+k}\mathrel{+}=x_tW_k,\qquad k=0,1}
+  {t 为输入位置，k 为核偏移，加等表示把贡献累加到输出。}
+  {两级步幅均为 2，时间从 64 经 128 增至 256，每级接 ConvNeXt。}
+
+\entry{C5.2}{ConvNeXt 残差块}
+  {u=\operatorname{LN}(\operatorname{DWConv}_7(x)),\quad x'=x+\gamma\odot(\operatorname{GELU}(uW_1+b_1)W_2+b_2)}
+  {DWConv 是逐通道卷积，下标为核宽，γ 为通道缩放。}
+  {先将通道移到末轴，两次投影先升至 4,096 维再回 1,024 维。}
+
+\entry{C5.3}{核宽七的卷积与四级波形解码}
+  {256\xrightarrow{\times8}2048\xrightarrow{\times5}10240\xrightarrow{\times4}40960\xrightarrow{\times3}122880}
+  {箭头上的数为每一级的时间放大倍数。}
+  {入口先扩至 1,536 通道，四级后依次为 768、384、192、96。}
+
+\entry{C5.4}{周期激活与转置卷积}
+  {\operatorname{SnakeBeta}(x)\approx x+\frac{\sin^2(\alpha x)}{\beta}}
+  {α 控制周期，β 缩放周期项，逐通道学习。}
+  {每级先激活，转置卷积核宽为步幅两倍，再裁掉右端。}
+
+\entry{C5.5}{每级的三个残差单元}
+  {u=\operatorname{Conv}_{7,d}(S(x)),\quad x'=x+\operatorname{Conv}_1(S(u))}
+  {S 代表 SnakeBeta，卷积下标是核宽及膨胀率 d。}
+  {三个单元依次使用 1、3、9 的膨胀率，均保持长度。}
+
+\entry{C5.6}{输出单声道并限幅}
+  {w=\operatorname{clip}(\operatorname{Conv}_7(S(x)),-1,1)}
+  {w 为浮点波形，clip 将值限制在指定上下界之间。}
+  {64 帧产生 122,880 个样点，每帧 1,920 个样点。}
+
+\entry{C5.7}{只保留新增波形}
+  {w_{\rm new}=w[1920F_{\rm ctx}:1920(F_{\rm ctx}+F_{\rm new})]}
+  {切片包含起点、不含终点，裁掉左侧已播放历史和右补位。}
+  {首包 21,120 点约 880 ms，续包 15,360 点约 640 ms，裁静音前。}
+
+\entry{C5.8}{PCM16、确认与播放}
+  {p=\operatorname{int16}(\operatorname{clip}(32767\,w_{\rm new},-32768,32767))}
+  {p 为按需裁静音后的有符号整数采样序列，采样率 24 kHz。}
+  {预合成等待确认，正式音频进入队列，播放进度回填历史。}
+\clearpage
+\section*{D\quad 手算示例}
+\entry{D.1}{线性投影与卷积}
+  {y=\sum_k x_k w_k+b=2\cdot1-1\cdot4+3\cdot2+1=5}
+  {x 是输入行，w 是权重列，k 为通道，b 是偏置。}
+  {卷积先取出局部窗口，再对每个卷积核做相同求和。}
+
+\entry{D.2}{归一化与激活}
+  {\operatorname{LN}([1,3])=[-1,1],\quad\operatorname{RMS}([1,3])=[1,3]/\sqrt5}
+  {缩放取 1，偏置取零，忽略稳定项，LN 会减均值。}
+  {RMS 在本图中代表整层 RMSNorm，采用均方根做除数。}
+
+\entry{D.3}{旋转位置编码}
+  {R_\theta\binom{a}{b}=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix}\binom{a}{b}}
+  {a、b 为同一头的一对通道，θ 是由位置决定的角度。}
+  {取 2 和 1，逆时针旋转九十度后得到负 1 和 2。}
+
+\entry{D.4}{注意力加权}
+  {p=\operatorname{softmax}([0,\ln 3])=[0.25,0.75],\quad p\binom{2}{6}=5}
+  {p 为两个位置的注意力权重，值向量简化为两个标量。}
+  {若将第二个位置屏蔽，第一个位置的权重变为 1，输出 2。}
+
+\entry{D.5}{一维递推}
+  {D=0.5\cdot2=1,\quad\delta=0.25(5-1)=1,\quad S'=1+1\cdot1=2}
+  {D 是衰减后的记忆，δ 是加权误差，$S'$ 是新状态。}
+  {查询和键均取 1，头宽为 1，读出结果为 2。}
+\clearpage
+\section*{E\quad 通用符号}
+\entry{E.1}{矩阵与集合}
+  {X\in\mathbb R^{T\times d},\quad Y=XW+b,\quad Y_{ij}=\sum_kX_{ik}W_{kj}+b_j}
+  {实数域用双线 R，整数域用双线 Z，T 为行数，d 为特征宽度。}
+  {张量名后的维度表示形状，方括号查行，分号拼接位置。}
+
+\entry{E.2}{常用记号}
+  {A^\top,\quad a\odot b,\quad \langle a,b\rangle=\sum_i a_i b_i,\quad a\gets b}
+  {从左到右为转置、逐元素乘、内积、把右值写入左侧。}
+  {普通连写为矩阵乘或标量乘，撇号标记更新后的量。}
+
+\entry{E.3}{门控函数}
+  {\sigma(x)=\frac1{1+\exp(-x)},\quad\operatorname{SiLU}(x)=x\,\sigma(x)}
+  {σ 是 sigmoid 函数，exp 表示以自然常数为底的指数函数。}
+  {逐元素计算，前者输出门的开度，后者再乘输入本身。}
+
+\entry{E.4}{高斯误差线性单元}
+  {\operatorname{GELU}(x)=\frac{x}{2}\left(1+\operatorname{erf}\!\left(\frac{x}{\sqrt2}\right)\right)}
+  {erf 表示高斯误差函数，GELU 在本图使用理论定义。}
+  {具体执行内核可选等价的融合实现或近似算法。}
+
+\entry{E.5}{概率与选择}
+  {p_i=\frac{\exp(s_i-m)}{\sum_j\exp(s_j-m)},\quad m=\max_j s_j}
+  {s 是分数，p 是 softmax 概率，减行最大值可以防止溢出。}
+  {TopK 保留前几个编号，argmax 取最大项编号，Sample 表示采样。}
+\end{document}

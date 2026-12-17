@@ -162,6 +162,7 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     },
   };
   const controller = new PiVoiceSessionController(host, {
+    sharedTail: voice_settings.shared_tail,
     transport, autoSpawnBackend: false, sessionId: soakSeconds !== undefined ? "soak" : continuous ? first.session_id : first.id,
     playbackProfile, turnStrategy: voice_settings.turn_strategy, bargeIn: voice_settings.barge_in, apiBase: base,
   });
@@ -467,7 +468,7 @@ if (!base || !casesPath || !outPath) throw new Error("Expected local API URL, re
 const cases = JSON.parse(await readFile(casesPath, "utf8")) as ReplayCase[];
 if (!cases.length) throw new Error("Replay has no cases");
 const { voice_settings } = await getJson<{ voice_settings: {
-  turn_strategy: TurnStrategy; barge_in: "partial" | "final";
+  turn_strategy: TurnStrategy; barge_in: "partial" | "final"; shared_tail?: boolean;
 } }>(`${base}/health`);
 const streamedTts = mode === "streamed-tts";
 if (streamedTts && cases.some((trial) => trial.action !== "respond" || trial.turn_index !== undefined)) {

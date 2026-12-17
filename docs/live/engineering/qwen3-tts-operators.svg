@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1560 1470" width="1560" height="1470" role="img" aria-labelledby="title desc">
+<title id="title">Qwen3-TTS   /   一段回答如何变成连续的声音</title>
+<desc id="desc">左列为语段条件和 Talker。中列为一帧内的预测，以及送回 Talker 的跨帧向量。右列把整数码变成音频。</desc>
+<defs>
+<marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8Z" fill="#475e72"/></marker>
+<marker id="jump" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10Z" fill="#0b7b79"/></marker>
+<style>text{font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#142f43;text-anchor:middle}.s{font-size:17px;fill:#385268}.b{font-size:20px;font-weight:600}.t{font-size:24px;font-weight:700}.l{font-size:16px;fill:#46596d}.k{font-size:17px;font-weight:600;fill:#78440c}.h{font-size:32px;fill:white;font-weight:700;text-anchor:start}.sub{font-size:18px;fill:#d5e4f2;text-anchor:start}</style>
+</defs>
+<rect x="0" y="0" width="1560" height="1470" rx="0" fill="#f3f6fa" stroke="none" stroke-width="1.5" />
+<rect x="0" y="0" width="1560" height="112" rx="0" fill="#112e45" stroke="none" stroke-width="1.5" />
+<text x="38" y="48" class="h">Qwen3-TTS   /   一段回答如何变成连续的声音</text>
+<text x="40" y="85" class="sub">MambaVoiceLab     ·     CustomVoice 0.6B     ·     中文 / Vivian     ·     TensorRT     ·     单条输入，图中省略部分批次轴</text>
+<rect x="24" y="132" width="472" height="1234" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="260" y="174" class="t">01    文字条件与 Talker</text>
+<rect x="544" y="132" width="472" height="1234" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="780" y="174" class="t">02    同一帧的 16 个编码</text>
+<rect x="1064" y="132" width="472" height="1234" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="1300" y="174" class="t">03    编码到波形</text>
+<rect x="67" y="202" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="227" class="b">Qwen4 交付一段文字</text>
+<text x="260" y="251" class="s">TTS 自己分词 · 示例正文 N = 8</text>
+<rect x="67" y="289" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="314" class="b">CPU 查表 → GPU 文字投影</text>
+<text x="260" y="338" class="s">2048 → 2048 → SiLU → 1024</text>
+<path d="M260 266V287" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="376" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="401" class="b">叠加语言、音色与编码控制符</text>
+<text x="260" y="425" class="s">提示 [1, 19, 1024] · P = N + 11</text>
+<path d="M260 353V374" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="463" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="260" y="488" class="b">逐位置调用同一单步引擎</text>
+<text x="260" y="512" class="s">输入 x [1, 1, 1024] · 复用相同前缀</text>
+<path d="M260 440V461" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="34" y="560" width="452" height="576" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="260" y="586" class="k">Talker    × 28 层    ·    先归一化，两次残差</text>
+<path d="M260 527V555" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="616" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="260" y="641" class="b">RMSNorm → Q、K、V 投影</text>
+<text x="260" y="665" class="s">Q 为 16 × 128 · K、V 各 8 × 128</text>
+<rect x="67" y="700" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="260" y="725" class="b">Q、K 逐头归一化 → RoPE</text>
+<text x="260" y="749" class="s">历史 512 槽 + 当前 1 槽 · 遮罩未用位置</text>
+<path d="M260 680V698" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="784" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="260" y="809" class="b">分组注意力 → 拼头 → 投影</text>
+<text x="260" y="833" class="s">softmax 后乘 V · 2048 → 1024</text>
+<path d="M260 764V782" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M260 848V866" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M260 600H43V887H240" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<circle cx="260" cy="600" r="4" fill="#475e72"/><circle cx="260" cy="887" r="18" stroke="#64748b" stroke-width="2" fill="#fff"/>
+<text x="260" y="894" class="t">+</text>
+<path d="M260 905V927" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="929" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="260" y="954" class="b">RMSNorm → 两路升维</text>
+<text x="260" y="978" class="s">SiLU(gate) ⊙ up · 两路各 3072 维</text>
+<rect x="67" y="1013" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="260" y="1038" class="b">降维投影</text>
+<text x="260" y="1062" class="s">3072 → 1024</text>
+<path d="M260 993V1011" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M260 1077V1091" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M260 916H43V1112H240" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<circle cx="260" cy="916" r="4" fill="#475e72"/><circle cx="260" cy="1112" r="18" stroke="#64748b" stroke-width="2" fill="#fff"/>
+<text x="260" y="1119" class="t">+</text>
+<path d="M260 1130V1162" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="1164" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="1189" class="b">RMSNorm → 首码输出头</text>
+<text x="260" y="1213" class="s">保留 h [1, 1, 1024] · 分数 [1, 3072]</text>
+<rect x="67" y="1251" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="260" y="1276" class="b">采样首码 c₀，遇 EOS 停止</text>
+<text x="260" y="1300" class="s">把 h 和 c₀ 交给中列</text>
+<path d="M260 1228V1249" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M453 1283H520V234H585" fill="none" stroke="#0b7b79" stroke-width="3" stroke-linejoin="round" marker-end="url(#jump)"/>
+<rect x="587" y="202" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="780" y="227" class="b">拼接 h 和 E₀(c₀)</text>
+<text x="780" y="251" class="s">按位置拼接 [1, 2, 1024]</text>
+<rect x="554" y="296" width="452" height="540" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="780" y="322" class="k">Code Predictor    ·    每一帧从头开始</text>
+<path d="M780 266V292" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="345" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="780" y="370" class="b">5 层因果 Transformer</text>
+<text x="780" y="394" class="s">16 个查询头 · 8 个 KV 头 · 每头 128 维</text>
+<rect x="587" y="439" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="780" y="464" class="b">取最后位置 → 对应码本输出头</text>
+<text x="780" y="488" class="s">1024 → 2048 · 第一轮预测 c₁</text>
+<path d="M780 409V437" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="533" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="780" y="558" class="b">Top 50 + Gumbel → argmax</text>
+<text x="780" y="582" class="s">取回原始 ID · 每步一个码</text>
+<path d="M780 503V531" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="627" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="780" y="652" class="b">查嵌入 Eⱼ(cⱼ) 并累加</text>
+<text x="780" y="676" class="s">如未到 c₁₅，追加该向量并回到上方</text>
+<path d="M780 597V625" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M973 659H991V377H975" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="780" y="749" class="l">一次引擎调用展开 15 次预测。</text>
+<text x="780" y="785" class="l">帧内 K/V 从 2 个位置增至 16 个位置。</text>
+<path d="M959 691V843H780V863" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="865" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="780" y="890" class="b">整数结果 → 右列</text>
+<text x="780" y="914" class="s">[c₀, c₁, …, c₁₅] · 一帧对应 80 ms</text>
+<path d="M973 897H1040V234H1105" fill="none" stroke="#0b7b79" stroke-width="3" stroke-linejoin="round" marker-end="url(#jump)"/>
+<rect x="554" y="965" width="452" height="366" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="780" y="991" class="k">同时保留向量    ·    反馈给下一帧</text>
+<rect x="587" y="1015" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="780" y="1040" class="b">首码嵌入 + 其余 15 项嵌入和</text>
+<text x="780" y="1064" class="s">再加 TTS PAD · [1, 1, 1024]</text>
+<rect x="587" y="1110" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="1135" class="b">带上 Talker 已有 K/V 走下一步</text>
+<text x="780" y="1159" class="s">同一组 28 层权重 · 产生新 h 和新 c₀</text>
+<path d="M780 1079V1108" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="1205" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="780" y="1230" class="b">返回中列顶部</text>
+<text x="780" y="1254" class="s">上下文不足、达到帧上限或 EOS 时结束</text>
+<path d="M780 1174V1203" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M587 659H559V1047H585" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M587 1237H548V252H585" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="202" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="1300" y="227" class="b">累积帧 + 同段左侧历史</text>
+<text x="1300" y="251" class="s">历史最多 25 帧 · 右补零到 [1, 16, 64]</text>
+<rect x="1107" y="303" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="1300" y="328" class="b">分组查码本 → 分支投影 → 相加</text>
+<text x="1300" y="352" class="s">首码一路，其余 15 码一路 → [1, 512, 64]</text>
+<path d="M1300 266V301" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="404" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="1300" y="429" class="b">因果卷积 → 转置 → 线性层</text>
+<text x="1300" y="453" class="s">512 → 1024 → 512 · [1, 64, 512]</text>
+<path d="M1300 367V402" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="505" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="1300" y="530" class="b">8 层因果 Transformer</text>
+<text x="1300" y="554" class="s">16 头 × 64 · 前馈 1024 · 两次缩放残差</text>
+<path d="M1300 468V503" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="606" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="1300" y="631" class="b">投影并转回通道在前</text>
+<text x="1300" y="655" class="s">[1, 1024, 64] · 不跨包保存这里的 KV</text>
+<path d="M1300 569V604" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="707" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="732" class="b">两级转置卷积 + ConvNeXt</text>
+<text x="1300" y="756" class="s">时间 × 2 × 2 → [1, 1024, 256]</text>
+<path d="M1300 670V705" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="808" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="833" class="b">核宽 7 卷积 → 四级波形解码</text>
+<text x="1300" y="857" class="s">通道 1536 → 768 → 384 → 192 → 96</text>
+<path d="M1300 771V806" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="909" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="934" class="b">时间 × 8 × 5 × 4 × 3</text>
+<text x="1300" y="958" class="s">每级含膨胀率 1、3、9 的三个残差单元</text>
+<path d="M1300 872V907" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1010" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="1035" class="b">SnakeBeta → 单通道卷积 → 限幅</text>
+<text x="1300" y="1059" class="s">波形 [1, 1, 122880] · 24 kHz</text>
+<path d="M1300 973V1008" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1111" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="1300" y="1136" class="b">裁掉右补位和左侧已发波形</text>
+<text x="1300" y="1160" class="s">首包目标 11 帧，续包 8 帧，尾包发余量</text>
+<path d="M1300 1074V1109" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1212" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="1300" y="1237" class="b">按需裁前导静音 → PCM16</text>
+<text x="1300" y="1261" class="s">预合成等待确认，正式音频进入播放队列</text>
+<path d="M1300 1175V1210" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="1300" y="1325" class="l">1 帧 → 1,920 点 · 音频时长与计算耗时分开。</text>
+<text x="780" y="1407" class="s">左列每个提示位置和每个反馈向量都走一次 Talker。中列按码本递推，右列按时间帧分包。绿色箭头表示跨列传递。</text>
+<text x="780" y="1441" class="s">Talker 的隐藏向量与 Code Predictor 在 TTS 内部传递。换段会重建提示，不传上一段声码器帧。</text>
+</svg>

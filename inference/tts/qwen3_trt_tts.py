@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -122,6 +122,7 @@ class Qwen3TensorRTTTS:
         shared_gpu = os.getenv("VOICE_AGENT_LOCAL_QWEN_TTS") == "1"
         self.shared_talker = shared_gpu and os.getenv("VOICE_AGENT_SHARED_TALKER") == "1"
         self.trim_followup = self.shared_talker and os.getenv("VOICE_AGENT_TRIM_FOLLOWUP") == "1"
+        self.fast_start = self.shared_talker and os.getenv("VOICE_AGENT_QWEN4_FAST_START") == "1"
         self._prompt: torch.Tensor | None = None
         self._qwen = Qwen3TTSModel.from_pretrained(
             self.model_dir,
@@ -448,7 +449,8 @@ class Qwen3TensorRTTTS:
         language: str = "Chinese",
         speaker: str = "Vivian",
         do_sample: bool = True,
-    ) -> Iterator[tuple[np.ndarray, int]]:
+        fast_start: bool = False,
+    ) -> Generator[tuple[np.ndarray, int], None, None]:
         self._stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self._stream):
             stream_ptr = self._stream.cuda_stream
@@ -462,7 +464,9 @@ class Qwen3TensorRTTTS:
                 pending = len(all_frames) - emitted_frames
                 # During precomputation allow for Vivian's variable leading silence.
                 # Keep normal-sized packets once the first one has been emitted.
-                target = 11 if self.shared_talker and not emitted_frames else self.chunk_frames
+                target = self.chunk_frames
+                if self.shared_talker and not emitted_frames:
+                    target = 10 if fast_start else 11
                 if pending >= target:
                     ctx = min(self.left_context_frames, emitted_frames)
                     window = (
@@ -508,6 +512,7 @@ class Qwen3TensorRTTTS:
             with ThreadPoolExecutor(max_workers=1) as worker:
                 frames = self.generate_custom_voice_streaming(
                     cleaned, speaker=speaker, language=os.getenv("VOICE_AGENT_TTS_LANGUAGE", "Chinese"),
+                    fast_start=self.fast_start and base_char_start == 0,
                 )
                 try:
                     while cancel_event is None or not cancel_event.is_set():

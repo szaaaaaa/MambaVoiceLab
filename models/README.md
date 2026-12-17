@@ -13,11 +13,11 @@
 
 ## Pi 语音设置的本地模型
 
-**[全 Qwen 本地双工（实验）](../docs/live/PI_ALL_QWEN_DUPLEX.md)** 使用以下本机文件，切换选项不会下载模型。
+**[全 Qwen 本地双工（实验）](../docs/live/engineering/PI_ALL_QWEN_DUPLEX.md)** 使用以下本机文件，切换选项不会下载模型。
 
 - 识别使用 `models/asr/speech-cpp/Qwen3-ASR-0.6B-Q4_K.gguf` 和 `models/haru/speech-0.12.0/speech.exe` 所在目录的 Vulkan 运行库。该目录只复用 speech.cpp，无需加载 Haru 权重。本机量化文件 SHA-256 为 `e747617768900569e774864a4dbf22a1c1f59820120e493fe8822f5da295aa49`。
 - 对话使用 `models/local-voice/Qwen3-4B-Instruct-2507-Q4_K_M.gguf` 和 `models/local-voice/cuda13/llama-server.exe`。
-- Pi 本地双工的两套 MoE 实验选项沿用上面的识别和下面的合成。两者使用 `models/local-voice/llama-b13171/llama-server.exe`，仅对该子进程将 `models/local-voice/cuda13/` 加入动态库搜索路径。模型文件及固定版本见[实测记录](../docs/live/PI_ALL_QWEN_DUPLEX.md#8-本地-moe-对照--2026-12-14)。
+- Pi 本地双工的两套 MoE 实验选项沿用上面的识别和下面的合成。两者使用 `models/local-voice/llama-b13171/llama-server.exe`，仅对该子进程将 `models/local-voice/cuda13/` 加入动态库搜索路径。模型文件及固定版本见[实测记录](../docs/live/engineering/PI_ALL_QWEN_DUPLEX.md#8-本地-moe-对照--2026-12-14)。
   - Ling 使用 `models/local-voice/Ling-3.0-tiny-GGUF/Ling-3.0-tiny-Q4_K_M.gguf`。
   - Qwen4 使用 `models/local-voice/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/` 下的 `Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf` 和 `Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf`，两个分片都必须存在。
 - 合成使用 `models/tts/qwen3_trt/trt_manifest.json` 指向的 Qwen3-TTS 12Hz 0.6B CustomVoice 权重及同目录 `engines/` 下的 Talker、Code Predictor 和声码器。引擎与本机环境相关，见[导出脚本](../scripts/export_qwen3_tts_trt.py)。

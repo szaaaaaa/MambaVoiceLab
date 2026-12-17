@@ -62,6 +62,36 @@ describe("VAD and speakable TTS text sanitizer / sentence buffer", () => {
 });
 
 describe("hybrid turn manager, full-duplex interruption, and speculative isolation", () => {
+  it("only treats short complete acknowledgements as feedback in the E09 playback window", () => {
+    const tm = new HybridTurnManager({ sharedTail: true });
+    const obs = { vadInSpeech: true, assistantSpeaking: true, streamingPartial: true,
+      speechDurationMs: 1200, silenceDurationMs: 0, transcript: "对对，没错。" };
+    expect(new HybridTurnManager().evaluate(obs).event).toBe("INTERRUPTION");
+    for (const transcript of ["啊，是呢。", "对对，没错。", "嗯，对吧？", "肯定的。", "哦，确实呀"]) {
+      expect(tm.evaluate({ ...obs, transcript }).event).toBe("BACKCHANNEL");
+      expect(tm.evaluate({ ...obs, transcript, vadInSpeech: false, streamingPartial: false,
+        silenceDurationMs: 260 }).action).toBe("resume_playback");
+    }
+    expect(tm.evaluate({ ...obs, speechDurationMs: 1700 }).event).toBe("INTERRUPTION");
+    for (const transcript of ["对，但我想换个时间。", "没错，继续查日志。", "不对", "肯定不行"]) {
+      expect(tm.evaluate({ ...obs, transcript }).event).toBe("INTERRUPTION");
+    }
+    expect(tm.evaluate({ ...obs, assistantSpeaking: false }).event).not.toBe("BACKCHANNEL");
+  });
+
+  it("distinguishes a polite request for silence from instructions or corrections", () => {
+    const tm = new HybridTurnManager({ sharedTail: true });
+    for (const text of ["可以暂停一下吗？", "请你安静一下吧", "有人来了，先别出声。", "别再讲了，我得走了。"]) {
+      expect(tm.isPlaybackStop(text)).toBe(true);
+      expect(new HybridTurnManager().isPlaybackStop(text)).toBe(false);
+    }
+    for (const text of ["暂停一下，帮我查日志", "可以停下下载吗？", "别再说了，我要你把灯关了", "我想知道怎么暂停"]) {
+      expect(tm.isPlaybackStop(text)).toBe(false);
+    }
+    tm.setStrategy("adapter");
+    expect(tm.isPlaybackStop("可以暂停一下吗？")).toBe(false);
+  });
+
   it("holds incomplete requests up to the conservative timeout without delaying the completed request", () => {
     const tm = new HybridTurnManager({ strategy: "hybrid" });
     const decide = (transcript: string, silenceDurationMs = 600) => tm.evaluate({

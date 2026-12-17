@@ -2,17 +2,19 @@
 
 MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评测**。日常聊天可以在笔记本上完成识别、回答和播报。需要操作工具时，将发言交给 Pi Agent。项目也保留独立听写、原生语音模型对照和桌面诊断。
 
-[架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E02 输入对照 复现与体验](docs/live/E01_E02.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
+[研究实验计划](docs/live/research/EXPERIMENT_PLAN.md) · [架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E02 输入对照](docs/live/research/E01_E02.md) · [Qwen4 延迟实验](docs/live/engineering/QWEN4_E06_E08.md) · [E09 轮次与增量合成](docs/live/engineering/QWEN4_E09.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
 
 ## 在 Pi 中选择对话方式
 
 | 需要 | 入口与能力 |
 | --- | --- |
-| 本机聊天，显示双方对话 | 配套 Windows Pi Desktop 的「设置 → 语音设置 → 语音组件 → 实时语音对话 → 本地双工」。标准架构用 SenseVoice 和 Qwen3 4B。全 Qwen、Ling、Qwen4 选项使用 Qwen3-ASR 和 Qwen3-TTS。选 MoE 时使用自动分配。详见[本地模型](models/README.md)和[实测记录](docs/live/PI_ALL_QWEN_DUPLEX.md)。 |
+| 本机聊天，显示双方对话 | 配套 Windows Pi Desktop 的「设置 → 语音设置 → 语音组件 → 实时语音对话 → 本地双工」。标准架构用 SenseVoice 和 Qwen3 4B。全 Qwen、Ling、Qwen4 选项使用 Qwen3-ASR 和 Qwen3-TTS。选 MoE 时使用自动分配。详见[本地模型](models/README.md)和[实测记录](docs/live/engineering/PI_ALL_QWEN_DUPLEX.md)。 |
 | 让 Pi 处理任务 | 使用 Pi Agent 语音会话。下方快速开始演示命令行扩展。语言模型和工具由宿主配置，使用在线服务时对话内容可能发往远端。 |
-| 对比实验模型 | Haru-4B 按帧同时听说。要试新架构，先结束通话，选「本地双工」，将「本地推理」调成「自动分配」，再从「本地双工架构」选择 「E02 · 文字对照 0.8B + MeloTTS」或「E02 · Rush 0.8B + MeloTTS」。先核对[实验记录中的模型准备和可用范围](docs/live/E01_E02.md)。 |
+| 对比实验模型 | Haru-4B 按帧同时听说。要试新架构，先结束通话，选「本地双工」，将「本地推理」调成「自动分配」，再从「本地双工架构」选择 「E02 · 文字对照 0.8B + MeloTTS」或「E02 · Rush 0.8B + MeloTTS」。先核对[实验记录中的模型准备和可用范围](docs/live/research/E01_E02.md)。 |
 
-**下一阶段**希望在 8 GB 显卡上保留回答质量，让软件首音 P50 ≤700 ms、P95 ≤1 秒，主动打断停声 P95 ≤200 ms，新增显存 ≤5 GiB、进程树工作集 ≤10 GiB。Qwen4-35B-A3B 在[上一轮调优](docs/live/PI_ALL_QWEN_DUPLEX.md)的 13 条合成回放中，软件首音 P50 / P95 为 1,119 / 1,318 ms。接入实验选项后重跑同组样本为 1,185 / 1,726.4 ms，新增整卡显存峰值 5,307 MiB，工作集峰值 12,562 MiB。真实耳机延迟和长对话仍需单独验证。
+**[两条研究线](docs/live/research/EXPERIMENT_PLAN.md)** 分别探索自然语音对话和全本地电脑操作。[E11](docs/live/research/E11_PROSODY.md) 研究相同文字下的语气差别，[CU01](docs/live/research/CU01_PLANNING.md) 研究关闭 TTS 后怎样从语音和界面状态生成操作计划。两项均为实验设计，当前本地双工仍只对话。复现与记录见[实验规范](docs/live/research/EXPERIMENT_PROTOCOL.md)。
+
+**本机部署目标**是在 8 GB 显卡上保留回答质量，让软件首音 P50 ≤700 ms、P95 ≤1 秒，主动打断停声 P95 ≤200 ms，新增显存 ≤5 GiB、进程树工作集 ≤10 GiB。Qwen4-35B-A3B 在[上一轮调优](docs/live/engineering/PI_ALL_QWEN_DUPLEX.md)的 13 条合成回放中，软件首音 P50 / P95 为 1,119 / 1,318 ms。接入实验选项后重跑同组样本为 1,185 / 1,726.4 ms，新增整卡显存峰值 5,307 MiB，工作集峰值 12,562 MiB。真实耳机延迟和长对话仍需单独验证。
 
 ## 语音链路
 
@@ -39,7 +41,7 @@ flowchart LR
     VAD -->|"单轮音频"| E02["E02 · Rush"] --> Melo["MeloTTS · CPU"] --> Queue
 ```
 
-**实验状态（2026-12-14）**　E02 两种输入共用 Qwen3.5-0.8B 基座和 CPU 上的 MeloTTS。文字对照把 SenseVoice 字幕交给语言模型，Rush 将语音特征直接送入模型，字幕仅供参考。每轮独立作答，播报中可打断。下表说明原有级联路径，实验模式见[复现记录](docs/live/E01_E02.md)。
+**实验状态（2026-12-14）**　E02 两种输入共用 Qwen3.5-0.8B 基座和 CPU 上的 MeloTTS。文字对照把 SenseVoice 字幕交给语言模型，Rush 将语音特征直接送入模型，字幕仅供参考。每轮独立作答，播报中可打断。下表说明原有级联路径，实验模式见[复现记录](docs/live/research/E01_E02.md)。
 
 | 阶段 | 实现与边界 |
 | --- | --- |
@@ -48,7 +50,7 @@ flowchart LR
 | **接话与播报** | [Pi 扩展](packages/pi-voice)通过 `/ws/v1/voice` 接收语音事件。[本地双工](packages/pi-voice/src/local-dialogue.ts)可提前拟答、分句并预合成首段，定稿核对后才播放。任务会话则播报 Pi 宿主的流式回复。 |
 | **打断与附和** | [互动状态机](packages/interaction)结合转写、轮次预测和播放状态判断是否停止播报。纯停止指令可在本地处理，附和可继续播报。确认打断后取消旧代次，并根据播放游标区分已播和未播的内容。 |
 
-Pi 通常使用 `local_device`，由 Python 后端接管收音和播报。客户端也可以使用 `ws_pcm` 直接传输音频帧。`observer` 角色可订阅遥测。独立听写通过 `/v1/dictation/*` 返回转写文本，供宿主填入输入框。协议和服务入口见 [实时通信协议](docs/live/PROTOCOL.md)与 [FastAPI 实现](inference/server.py)。
+Pi 通常使用 `local_device`，由 Python 后端接管收音和播报。客户端也可以使用 `ws_pcm` 直接传输音频帧。`observer` 角色可订阅遥测。独立听写通过 `/v1/dictation/*` 返回转写文本，供宿主填入输入框。协议和服务入口见 [实时通信协议](docs/live/guides/PROTOCOL.md)与 [FastAPI 实现](inference/server.py)。
 
 ## Windows 快速开始
 
@@ -69,7 +71,7 @@ npm ci
 & .\.venv\Scripts\hf.exe download csukuangfj/vits-melo-tts-zh_en --local-dir models/tts/onnx/vits-melo-tts-zh_en
 ```
 
-MeloTTS 目录应包含 `model.onnx`、`tokens.txt` 和 `lexicon.txt`。CausalTurnGRU 默认检查点路径是 `models/turn_adapter/causal_gru_best.pt`，Git 仓库不附带训练权重。比较判停策略前，先准备对应的权重，并在 `/health` 核对适配器版本。GPU 环境、模型目录和训练方式见[模型说明](models/README.md)和[开发与实验指南](docs/live/DEVELOPMENT_AND_EXPERIMENTS.md)。
+MeloTTS 目录应包含 `model.onnx`、`tokens.txt` 和 `lexicon.txt`。CausalTurnGRU 默认检查点路径是 `models/turn_adapter/causal_gru_best.pt`，Git 仓库不附带训练权重。比较判停策略前，先准备对应的权重，并在 `/health` 核对适配器版本。GPU 环境、模型目录和训练方式见[模型说明](models/README.md)和[开发与实验指南](docs/live/guides/DEVELOPMENT_AND_EXPERIMENTS.md)。
 
 ### 启动后端并连接 Pi
 

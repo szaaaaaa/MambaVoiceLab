@@ -252,6 +252,7 @@ export function localDialogue(options: PiVoiceControllerOptions, complete: Retur
   const controller = new PiVoiceSessionController({
     sendUserMessage: (text, opts) => { void reply(text, opts?.deliverAs === "steer"); },
   }, { ...options, autoSpawnBackend: false, asrEngine: options.asrEngine ?? "sensevoice", ttsEngine: options.ttsEngine ?? "melo",
+    sharedTail: architecture === "qwen4" && process.env.VOICE_AGENT_SHARED_TAIL === "1",
     turnStrategy: "hybrid", bargeIn: "partial", createSpeechBuffer, onPartial: partial, onPreview: preview });
   return {
     start: () => controller.enable(ctx, "handsfree"),

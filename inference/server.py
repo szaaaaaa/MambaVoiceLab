@@ -48,6 +48,7 @@ from inference.protocol import (
 )
 from inference.runtime_manager import VALID_TURN_STRATEGIES, InferenceRuntimeManager, wav_bytes_to_pcm16_16k
 from inference.tts.base import TTSChunk
+from inference.turn_adapter.shared_tail import SharedTail
 from inference.turn_adapter.smart_turn import SMART_TURN_SAMPLES
 
 # Keep the hesitation vocabulary in sync with packages/interaction/turn-manager.ts.
@@ -366,8 +367,15 @@ def create_app(
             },
         )
 
+    def shared_tail_enabled() -> bool:
+        return (
+            os.getenv("VOICE_AGENT_SHARED_TAIL") == "1" and runtime.turn_strategy == "hybrid"
+            and runtime.asr.asr_engine == "qwen3_gguf"
+        )
+
     def voice_settings() -> dict[str, Any]:
         return {
+            **({"shared_tail": True} if shared_tail_enabled() else {}),
             "audio_frontend": daemon.audio_frontend_info(),
             "noise_suppression": daemon.noise_suppression,
             "auto_gain_control": daemon.auto_gain_control,
@@ -585,6 +593,7 @@ def create_app(
         partial_barge_stop: tuple[float, str] | None = None
         last_traced_speech: tuple[str, float, bool] | None = None
         completion_probability = 0.0
+        shared_tail = None
         smart_turn_audio = bytearray()
         smart_turn_probability: float | None = None
         turn_cfg = runtime.config.get("turn_manager", {})
@@ -692,6 +701,7 @@ def create_app(
             nonlocal frame_counter, last_speech_pts_ms, last_partial, barge_in_cancelled, weak_speech_until_ms
             nonlocal playback_overlap, partial_barge_stop
             nonlocal completion_probability, smart_turn_probability
+            nonlocal shared_tail
             nonlocal utterance_id, endpoint_info
             nonlocal preview_id, preview_text
             dequeued_ms = trace_ms()
@@ -757,6 +767,15 @@ def create_app(
                         if 0 < runtime.vad_end_threshold / 2 <= vad_prob:
                             weak_speech_until_ms = silence_ms + 200
                         grace_ms = min(weak_speech_until_ms, conservative_timeout_ms)
+                        if (
+                            shared_tail is not None and reason == "normal" and not playback_overlap
+                            and not push_to_talk and not sess.assistant_speaking
+                            and shared_tail.text == last_partial.strip()
+                        ):
+                            if shared_tail.may_continue():
+                                reason, timeout_ms = "shared_hold", max(timeout_ms, incomplete_timeout_ms)
+                            elif max(480, grace_ms) <= silence_ms and timeout_ms > 480 and shared_tail.ready():
+                                reason, timeout_ms = "shared_tail", 480
                         if grace_ms > timeout_ms:
                             reason, timeout_ms = "possible_resume", grace_ms
             starting = not sess.in_speech and vad_prob >= runtime.vad_start_threshold
@@ -785,6 +804,7 @@ def create_app(
                                  pts_ms=pts_ms, decision="endpoint" if ending else "wait",
                                  partial=last_partial, smart_turn=smart_turn_probability, **endpoint_info)
             if starting:
+                shared_tail = SharedTail() if audio_mode == "local_device" and shared_tail_enabled() else None
                 sess.in_speech = True
                 sess.speech_start_pts_ms = pts_ms
                 last_speech_pts_ms = pts_ms
@@ -822,6 +842,7 @@ def create_app(
                         {
                             "vad_prob": round(vad_prob, 4),
                             "silence_start_pts_ms": last_speech_pts_ms,
+                            **({"shared_tail": reason} if reason in ("shared_tail", "shared_hold") else {}),
                             "speech_duration_ms": round(last_speech_pts_ms - sess.speech_start_pts_ms, 1),
                             **({"smart_turn_probability": smart_turn_probability}
                                if smart_turn_probability is not None else {}),
@@ -853,6 +874,8 @@ def create_app(
                              audio_start_pts_ms=sess.speech_start_pts_ms,
                              text=asr_out.partial_text, compute_ms=asr_out.compute_time_ms)
             last_partial = asr_out.partial_text if sess.in_speech else ""
+            if shared_tail is not None and sess.in_speech:
+                shared_tail.observe(asr_out, speech_frame, pcm16.size / 16)
             if prepare_first_clause and sess.in_speech:
                 # Keep the real endpoint unchanged. Resuming speech or revising
                 # the transcript invalidates the speculative audio.

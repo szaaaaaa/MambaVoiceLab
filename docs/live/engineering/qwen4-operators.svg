@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1560 1470" width="1560" height="1470" role="img" aria-labelledby="title desc">
+<title id="title">Qwen4-35B-A3B   /   从文字提示到下一枚回答 token</title>
+<desc id="desc">左列为四路残差主干。中列展开每层二选一的时间混合，右列展开每层都有的专家混合和最终输出。</desc>
+<defs>
+<marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8Z" fill="#475e72"/></marker>
+<marker id="jump" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10Z" fill="#0b7b79"/></marker>
+<style>text{font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#142f43;text-anchor:middle}.s{font-size:17px;fill:#385268}.b{font-size:20px;font-weight:600}.t{font-size:24px;font-weight:700}.l{font-size:16px;fill:#46596d}.k{font-size:17px;font-weight:600;fill:#78440c}.h{font-size:32px;fill:white;font-weight:700;text-anchor:start}.sub{font-size:18px;fill:#d5e4f2;text-anchor:start}</style>
+</defs>
+<rect x="0" y="0" width="1560" height="1470" rx="0" fill="#f3f6fa" stroke="none" stroke-width="1.5" />
+<rect x="0" y="0" width="1560" height="112" rx="0" fill="#112e45" stroke="none" stroke-width="1.5" />
+<text x="38" y="48" class="h">Qwen4-35B-A3B   /   从文字提示到下一枚回答 token</text>
+<text x="40" y="85" class="sub">MambaVoiceLab     ·     llama.cpp b13171     ·     Pi 单槽 4,096 位置     ·     T 为本批位置数，常规逐步生成时 T = 1</text>
+<rect x="24" y="132" width="472" height="1234" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="260" y="174" class="t">01    主干与四路残差</text>
+<rect x="544" y="132" width="472" height="1234" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="780" y="174" class="t">02    时间混合 · 每层选其一</text>
+<rect x="1064" y="132" width="472" height="1234" rx="20" fill="#fff" stroke="#d6e0ea" stroke-width="1.5" />
+<text x="1300" y="174" class="t">03    专家混合与输出</text>
+<rect x="67" y="202" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="227" class="b">转写 + 历史 + 系统指令</text>
+<text x="260" y="251" class="s">重新分词 → ID [T]，词表 248,320</text>
+<rect x="67" y="291" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="316" class="b">词嵌入 → 复制四份</text>
+<text x="260" y="340" class="s">[T, 2048] → X [T, 4, 2048]</text>
+<path d="M260 266V289" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="34" y="389" width="452" height="774" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="260" y="415" class="k">主干 × 40    ·    每组 A → A → A → B，重复 10 组</text>
+<path d="M260 355V384" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="434" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="260" y="459" class="b">仅第 2 层注入 PLE</text>
+<text x="260" y="483" class="s">二元与三元哈希 → 查 16 行 × 128 维</text>
+<rect x="67" y="524" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="260" y="549" class="b">键值门控 + 膨胀卷积 + 残差</text>
+<text x="260" y="573" class="s">X [T, 4, 2048] · 其他层跳过这两步</text>
+<path d="M260 498V522" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="614" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="639" class="b">分路 RMSNorm → 门控平均</text>
+<text x="260" y="663" class="s">8192 → 260，拆成低秩 256 和写回门 4</text>
+<path d="M260 588V612" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="704" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="260" y="729" class="b">时间混合   A 或 B</text>
+<text x="260" y="753" class="s">见中列 · 单路 2048 → 2048</text>
+<path d="M260 678V702" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="794" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="819" class="b">写回四路</text>
+<text x="260" y="843" class="s">每路 Xᵢ + 2 × sigmoid(aᵢ) × y</text>
+<path d="M260 768V792" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="884" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="909" class="b">再次分路归一化与门控平均</text>
+<text x="260" y="933" class="s">独立权重 · [T, 4, 2048] → [T, 2048]</text>
+<path d="M260 858V882" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="974" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="260" y="999" class="b">专家混合   C</text>
+<text x="260" y="1023" class="s">见右列 · 8 个路由专家 + 1 个共享专家</text>
+<path d="M260 948V972" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="1064" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="260" y="1089" class="b">再次写回四路</text>
+<text x="260" y="1113" class="s">得到下一层输入 [T, 4, 2048]</text>
+<path d="M260 1038V1062" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M67 643H48V825H66" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M67 916H48V1096H66" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M260 1128V1191" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="67" y="1193" width="386" height="64" rx="12" fill="#fff" stroke="#aac0ce" stroke-width="1.5" />
+<text x="260" y="1218" class="b">最后一层 → 右列 D</text>
+<text x="260" y="1242" class="s">只保留请求输出的位置，交给最终混合器</text>
+<text x="260" y="1296" class="l">读出时，各路特征乘各自的门再取平均。</text>
+<text x="260" y="1327" class="l">写回时，每一路有独立的标量系数。</text>
+<rect x="554" y="202" width="452" height="555" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="780" y="228" class="k">A    门控递推 Gated DeltaNet    × 30 层</text>
+<rect x="587" y="247" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="272" class="b">并行投影   x [T, 2048]</text>
+<text x="780" y="296" class="s">QKV 8192 + Z 4096 · 另投影 β、α 各 32</text>
+<rect x="587" y="334" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="359" class="b">QKV → 逐通道卷积 → SiLU</text>
+<text x="780" y="383" class="s">核宽 4 · Q、K 各 16 × 128，V 为 32 × 128</text>
+<path d="M780 311V332" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="421" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="446" class="b">Q、K 做 L2 归一化</text>
+<text x="780" y="470" class="s">β 经 sigmoid · α 控制历史衰减 g</text>
+<path d="M780 398V419" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="508" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="780" y="533" class="b">衰减 → 纠错 → 外积更新</text>
+<text x="780" y="557" class="s">S [32, 128, 128] · 每头用新状态读取 q</text>
+<path d="M780 485V506" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="595" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="620" class="b">RMSNorm × sigmoid(Z)</text>
+<text x="780" y="644" class="s">拼头 [T, 4096] → 投影 [T, 2048]</text>
+<path d="M780 572V593" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="780" y="718" class="l">历史留在状态矩阵和 3 个卷积位置。</text>
+<rect x="554" y="784" width="452" height="563" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="780" y="810" class="k">B    分组查询注意力 + QSA 索引    × 10 层</text>
+<rect x="587" y="829" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="854" class="b">同一输入 x 并行计算索引与 QKV</text>
+<text x="780" y="878" class="s">索引查询 4 × 128 · 索引键每 4 位置取均值</text>
+<rect x="587" y="916" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="780" y="941" class="b">索引打分 → 选择可见位置</text>
+<text x="780" y="965" class="s">最多 512 个完整块 + 至多 3 个尾部位置</text>
+<path d="M780 893V914" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="1003" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="1028" class="b">主查询与门各 16 × 256</text>
+<text x="780" y="1052" class="s">K、V 各 2 × 256 · Q、K 归一化和旋转</text>
+<path d="M780 980V1001" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="1090" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="1115" class="b">因果遮罩 + 选择遮罩</text>
+<text x="780" y="1139" class="s">softmax(QKᵀ / 16 + mask) V</text>
+<path d="M780 1067V1088" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="587" y="1177" width="386" height="64" rx="12" fill="#dff4ed" stroke="#78bfa9" stroke-width="1.5" />
+<text x="780" y="1202" class="b">拼头 × sigmoid(门)</text>
+<text x="780" y="1226" class="s">[T, 4096] → 投影 [T, 2048]</text>
+<path d="M780 1154V1175" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="780" y="1302" class="l">主 K/V 与索引键各有缓存，按位置保存。</text>
+<rect x="1074" y="202" width="452" height="603" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="1300" y="228" class="k">C    MoE 前馈    × 40 层</text>
+<rect x="1107" y="247" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="272" class="b">输入 x [T, 2048]</text>
+<text x="1300" y="296" class="s">每个 token 独立选择专家</text>
+<rect x="1107" y="334" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="359" class="b">路由器 → softmax → Top 8</text>
+<text x="1300" y="383" class="s">256 个候选 · 选中的 8 项重新归一化</text>
+<path d="M1300 311V332" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="421" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="446" class="b">专家内部两路升维</text>
+<text x="1300" y="470" class="s">gate 和 up 各 2048 → 512</text>
+<path d="M1300 398V419" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="508" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="533" class="b">SiLU(gate) ⊙ up → 降维</text>
+<text x="1300" y="557" class="s">每个专家从 512 投影回 2048</text>
+<path d="M1300 485V506" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="595" width="386" height="64" rx="12" fill="#eeeafa" stroke="#aa9adf" stroke-width="1.5" />
+<text x="1300" y="620" class="b">八路加权和 + 门控共享专家</text>
+<text x="1300" y="644" class="s">共享支路直接读 x，另乘 sigmoid(xw)</text>
+<path d="M1300 572V593" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="682" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="1300" y="707" class="b">返回左列写回</text>
+<text x="1300" y="731" class="s">y [T, 2048] → 四路残差</text>
+<path d="M1300 659V680" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1493 279H1510V627H1495" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1074" y="836" width="452" height="511" rx="14" fill="#f7f9fd" stroke="#93a8bf" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="1300" y="862" class="k">D    只在主干结束后执行一次</text>
+<rect x="1107" y="882" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="1300" y="907" class="b">最终 RMSNorm 与门控平均</text>
+<text x="1300" y="931" class="s">8192 → 256 → 8192 · 读出 [1, 2048]</text>
+<rect x="1107" y="971" width="386" height="64" rx="12" fill="#e4f1fd" stroke="#87b3dc" stroke-width="1.5" />
+<text x="1300" y="996" class="b">词表投影</text>
+<text x="1300" y="1020" class="s">[1, 2048] × [2048, 248320]</text>
+<path d="M1300 946V969" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1060" width="386" height="64" rx="12" fill="#fff1da" stroke="#d9ac69" stroke-width="1.5" />
+<text x="1300" y="1085" class="b">采样下一 token ID</text>
+<text x="1300" y="1109" class="s">未结束时，该 ID 回到下一步查表</text>
+<path d="M1300 1035V1058" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1149" width="386" height="64" rx="12" fill="#fff" stroke="#aac0ce" stroke-width="1.5" />
+<text x="1300" y="1174" class="b">解码成增量文字</text>
+<text x="1300" y="1198" class="s">过滤思考标记和代码块 → 按标点分段</text>
+<path d="M1300 1124V1147" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1107" y="1238" width="386" height="64" rx="12" fill="#fff" stroke="#aac0ce" stroke-width="1.5" />
+<text x="1300" y="1263" class="b">送给 Qwen3-TTS</text>
+<text x="1300" y="1287" class="s">只传文字和语段信息，重新分词</text>
+<path d="M1300 1213V1236" fill="none" stroke="#475e72" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="780" y="1407" class="s">左列给出执行顺序。中列 A、B 是不同层使用的两种算子，右列 C 接在任一种时间混合之后。侧线表示旁路。</text>
+<text x="780" y="1441" class="s">零起始层号 3、7、11、…、39 走 B，其余主干层走 A。额外的 NextN 预测层未在 Pi 常规生成中启用。</text>
+</svg>

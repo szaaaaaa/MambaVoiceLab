@@ -134,7 +134,7 @@ async function runExperiment(opts: LocalVoiceOptions, model: "rush-text" | "rush
   if (opts.compute && opts.compute !== "auto") throw new Error("E02 需要选择自动分配");
   const name = model === "rush-text" ? "E02 · 文字对照" : "E02 · Rush";
   const python = join(root, ".venv-rush", "Scripts", "python.exe");
-  if (!existsSync(python)) throw new Error(name + " 缺少运行环境，请按 docs/live/E01_E02.md 准备");
+  if (!existsSync(python)) throw new Error(name + " 缺少运行环境，请按 docs/live/research/E01_E02.md 准备");
   const args = ["-u", "-m", "inference.experiments.live", model];
   if (inputDevice !== undefined) args.push("--input", String(inputDevice));
   if (outputDevice !== undefined) args.push("--output", String(outputDevice));
@@ -255,6 +255,8 @@ export async function runLocalVoice(opts: LocalVoiceOptions) {
       VOICE_AGENT_LOCAL_QWEN_TTS: trt ? "1" : "0",
       VOICE_AGENT_SHARED_TALKER: qwenSpeech ? "1" : "0",
       VOICE_AGENT_TRIM_FOLLOWUP: architecture === "qwen4" ? "1" : "0",
+      VOICE_AGENT_SHARED_TAIL: architecture === "qwen4" && process.env.VOICE_AGENT_SHARED_TAIL === "1" ? "1" : "0",
+      VOICE_AGENT_QWEN4_FAST_START: architecture === "qwen4" && process.env.VOICE_AGENT_QWEN4_FAST_START === "1" ? "1" : "0",
       ...(qwenSpeech && { VOICE_AGENT_QWEN_ASR_DEVICE: asrDevice }),
       VOICE_AGENT_SENSEVOICE_INT8: "1", VOICE_AGENT_ASR_ENGINE: asrEngine, VOICE_AGENT_DEFAULT_TTS_ENGINE: localTts,
     });

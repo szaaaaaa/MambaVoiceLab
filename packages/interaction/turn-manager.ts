@@ -48,6 +48,7 @@ export interface TurnDecision {
 }
 
 export interface TurnManagerConfig {
+  sharedTail?: boolean;
   strategy?: TurnStrategy;
   eotThreshold?: number;
   interruptionThreshold?: number;
@@ -96,6 +97,11 @@ const RESUME_INTERJECTION_PHRASES = new Set([
 ]);
 
 const EN_STOP = new Set(["stop", "cancel", "shut up", "never mind"]);
+// E09 applies only to short utterances overlapping a reply. Match the whole
+// interjection so a correction or a new request after it still takes the floor.
+const ZH_ACK = /^[嗯哦啊唔]*(?:对{1,4}(?:没错)?|没错|是的?|肯定|确实|没问题|好{1,3})[呀啊呢吧的哦]*$/u;
+const ZH_POLITE_STOP = /^(?:请你?|你能|能不能|可以|能否)?先?(?:停(?:下|一下)?|暂停(?:一下)?|安静(?:一下)?|(?:不要|别)再?(?:说|讲|出声)了?)(?:好吗|吗|吧|了)?$/u;
+const ZH_PAUSE_REASON = /^(?:[^请帮你，,。]{0,5}有[^，,。]{1,4}[，,。]\s*先(?:别|不要)(?:讲|说|出声)了?|(?:先别|别再)[讲说]了[，,。]\s*我(?:要|得|先)[^你帮请，,。]{1,6}了)$/u;
 const ZH_STOP = "(?:(?:请?你|请|这里|这儿)?先?(?:停(?:停|下(?:来)?|一下|一会儿?)?|停止|暂停|(?:不要|别)再?[说讲念]了?|闭嘴|算了|取消|等等|等一下|稍等)|够了|到此为止)";
 const ZH_STOP_ONLY = new RegExp(`^(?:${ZH_STOP}[啊呀吧啦呢哦嗯呃]*){1,2}(?:我先?(?:看|查|记|想|确认)一下(?:日志|笔记)?)?$`, "u");
 const ZH_STOP_PREFIX = new RegExp(`^${ZH_STOP}[啊呀吧啦呢哦嗯呃]*(?=$|[\\s\\p{P}])`, "u");
@@ -166,6 +172,7 @@ function countEffectiveUnits(text: string): number {
 }
 
 export class HybridTurnManager {
+  private readonly sharedTail: boolean;
   private strategy: TurnStrategy;
   private readonly eotThreshold: number;
   private readonly interruptionThreshold: number;
@@ -176,6 +183,7 @@ export class HybridTurnManager {
   private readonly minSpeechForInterruptMs: number;
 
   constructor(config: TurnManagerConfig = {}) {
+    this.sharedTail = config.sharedTail ?? false;
     this.strategy = config.strategy ?? "hybrid";
     this.eotThreshold = config.eotThreshold ?? 0.72;
     this.interruptionThreshold = config.interruptionThreshold ?? 0.68;
@@ -192,6 +200,12 @@ export class HybridTurnManager {
 
   getStrategy(): TurnStrategy {
     return this.strategy;
+  }
+
+  isPlaybackStop(text: string): boolean {
+    if (!this.sharedTail || this.strategy !== "hybrid") return false;
+    const norm = normalizeText(text);
+    return ZH_POLITE_STOP.test(norm) || ZH_PAUSE_REASON.test(norm);
   }
 
   evaluate(obs: TurnObservation): TurnDecision {
@@ -223,7 +237,7 @@ export class HybridTurnManager {
     }
 
     // Explicit barge-in lexical cue immediately takes the floor.
-    if (hasInterruptCue(norm)) {
+    if (hasInterruptCue(norm) || this.isPlaybackStop(norm)) {
       return {
         event: "INTERRUPTION",
         confidence: 0.95,
@@ -235,8 +249,9 @@ export class HybridTurnManager {
     // Short backchannel phrase ("ok", "uh-huh", "嗯") preserves the current reply.
     if (
       norm &&
-      BACKCHANNEL_PHRASES.has(norm) &&
-      obs.speechDurationMs <= this.backchannelMaxDurationMs &&
+      ((BACKCHANNEL_PHRASES.has(norm) && obs.speechDurationMs <= this.backchannelMaxDurationMs) ||
+        (this.sharedTail && this.strategy === "hybrid" && obs.speechDurationMs <= 1600 &&
+          compact.length <= 8 && ZH_ACK.test(compact))) &&
       (!adapter || adapter.pFloorTaking < this.interruptionThreshold)
     ) {
       return {
