@@ -7,7 +7,12 @@
 | 文档 | 查什么 |
 | --- | --- |
 | [两条研究线的实验计划](research/EXPERIMENT_PLAN.md) | 当前排期、对话七阶段、[本地电脑操作 CU01–CU08](research/EXPERIMENT_PLAN.md#全本地语音操控电脑)、[决策记录](research/EXPERIMENT_PLAN.md#决策记录)与[开源复现目标](research/EXPERIMENT_PLAN.md#开源复现目标) |
-| [实验规范与记录模板](research/EXPERIMENT_PROTOCOL.md) | 谁在何时更新文档、开跑前的检查、结果归档、复算、淘汰与重启 |
+| [实验规范与记录模板](research/EXPERIMENT_PROTOCOL.md) | 谁在何时更新文档、开跑前的检查、[每部分完成后的复盘](research/EXPERIMENT_PROTOCOL.md#分段复盘)、结果归档、复算、淘汰与重启 |
+| [CU09 语音视觉 MVP](research/CU09_MVP.md) | 在本地算子图上验证 Qwen3-ASR、Qwen4 视觉流、动作确认和停手 |
+| [CU10 Windows 桌面助手](research/CU10_WINDOWS.md) | 真实屏幕、窗口切换、应用操作与人工接管 |
+| [E14 数据扩充](research/E14_CORPUS.md) | 已核验 181,328 条拟合文本及 6,338 对真人语音和转写。[划分和读取方法](research/E14_CORPUS.md#如何用这批数据) |
+| [E13 分层与多人同句](research/E13_LAYERS.md) · [真人复核](research/E13_LAYERS.md#b-真人同句结果) | 小语言模型第 1 层到 TTS 文字投影的同句检索从末层的 34/96 提高至 53/96，仍存在集中误选 |
+| [E12 三模型表征对齐](research/E12_ALIGNMENT.md) · [真人复核](research/E12_TRANSFER.md) | Qwen3-ASR 到 Qwen3.5 的音频适配、LLM 到 Qwen3-TTS 的线性映射与跨音色同句检索 |
 | [E11 同文异读](research/E11_PROSODY.md) | 陈述和确认问的配对设计、声学对照、选层和复核 |
 | [CU01 静默规划](research/CU01_PLANNING.md) | 人工转写与 ASR 定稿对照、可用动作、误执行与停手条件 |
 | [E10 全 Qwen 链路](research/QWEN_E10.md) | ASR 后端核对、编码层停顿实验、Qwen4 提示与实际播报对照 |

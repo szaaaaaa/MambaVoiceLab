@@ -15,6 +15,11 @@
   "scripts": {
     "dev": "vite --config apps/desktop/vite.config.ts",
     "gui": "vite --config apps/desktop/vite.config.ts",
+    "computer-use": "electron apps/computer-use/main.cjs",
+    "computer-use:install": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-mamba-voice.ps1",
+    "computer-use:smoke": "electron apps/computer-use/main.cjs --smoke",
+    "computer-use:check-ui": "electron evaluation/end_to_end/cu_activity_check.cjs",
+    "computer-use:check-desktop": "electron evaluation/end_to_end/cu_windows_check.cjs",
     "desktop": "npm run build:gui && electron apps/desktop/electron-main.cjs",
     "desktop:gpu": "powershell -ExecutionPolicy Bypass -File ./Start-VoiceAgent.ps1 -GpuModels",
     "build:gui": "vite build --config apps/desktop/vite.config.ts",

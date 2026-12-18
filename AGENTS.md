@@ -1,6 +1,6 @@
 # VoiceAgent 项目持久化协作规范
 
-本文件为 `d:\voice-agent` 的项目级持久化记忆，所有新会话与协作 Agent（Antigravity / Codex / Pi）在改动代码或记录问题时均须遵守以下两条硬约束。
+本文件为 `d:\voice-agent` 的项目级持久化记忆，所有新会话与协作 Agent（Antigravity / Codex / Pi）在改动代码、做实验或记录问题时均须遵守以下规范。
 
 ---
 
@@ -40,3 +40,11 @@ ASR 离线 A/B 和 Pi 软件实时回放可通过 `python -m evaluation.runner` 
 ## 3. 数据目录规范
 
 仓库内落盘的项目数据一律按 [data/README.md](data/README.md) 分类存入 `data/`。自采录音和标注进 `data/recordings/`，公开语料归档进 `data/raw/`，处理后的训练数据进 `data/processed/`，划分清单进 `data/splits/`，Benchmark 语料和音频进 `data/eval_sets/`。实验报告、指标和日志进 `outputs/`。
+
+## 4. 每完成一部分实验，先更新文档再继续
+
+两条研究线均按[实验规范](docs/live/research/EXPERIMENT_PROTOCOL.md#分段复盘)执行。每完成一项对照、消融或复核，包括失败和中止，立即在对应实验页对照原定架构、阶段及冻结方案，写清**完成了什么、发现了什么、计划是否调整、具体调整了什么**。无调整也要明写。同步更新[总计划](docs/live/research/EXPERIMENT_PLAN.md#当前决定与接续位置)的进度与下一步。有调整时追加决策记录，说明证据、前后差异、影响与恢复条件，保留原方案。完成这些更新后再开始下一部分。
+
+## 5. 私有代码隔离
+
+用户指定仅限本机的私有音频处理代码及相关适配脚本、配置和运行记录必须留在 Git 工作区外，禁止上传 GitHub，包括私有仓库、PR、Issue 和附件。不得通过改名、复制、软链接或打包引入。本机排除规则见 `.git/info/exclude`，只作为补充。项目文档只记录脱敏的公开语料结论。
