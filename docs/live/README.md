@@ -8,6 +8,12 @@
 | --- | --- |
 | [两条研究线的实验计划](research/EXPERIMENT_PLAN.md) | 当前排期、对话七阶段、[本地电脑操作 CU01–CU08](research/EXPERIMENT_PLAN.md#全本地语音操控电脑)、[决策记录](research/EXPERIMENT_PLAN.md#决策记录)与[开源复现目标](research/EXPERIMENT_PLAN.md#开源复现目标) |
 | [实验规范与记录模板](research/EXPERIMENT_PROTOCOL.md) | 谁在何时更新文档、开跑前的检查、结果归档、复算、淘汰与重启 |
+| [E20 Pi 双工回放](research/E20_PI_BARGE.md) | 新录音与改口对照，检查误取消、停声、重播和追问 |
+| [E19 普通话打断](research/E19_BARGE_IN.md) | 播报期间根据部分转写提前取消，是否误伤用户附和 |
+| [E18 弱起音与让话](research/E18_WEAK_ONSET.md) | 实时检测器能否多听见短回应，代价是空档中多触发多少次 |
+| [E17 双人对话数据核查](research/E17_DIALOGUE_DATA.md) | 本机哪些材料可以核对附和、继续讲与换人，哪些只适合双工回归 |
+| [E16 真人停顿与续声](research/E16_RESUME.md) | 1,189 个真人停顿中有 3 次稳定附和建议，续声预测全部拦下，尚不足以选方案 |
+| [E15 话轮交接与主动提醒](research/E15_TURN_TIMING.md) | 同一句提醒等待停顿还是提前说，检查重叠、让话和自我修正 |
 | [E11 同文异读](research/E11_PROSODY.md) | 陈述和确认问的配对设计、声学对照、选层和复核 |
 | [CU01 静默规划](research/CU01_PLANNING.md) | 人工转写与 ASR 定稿对照、可用动作、误执行与停手条件 |
 | [E10 全 Qwen 链路](research/QWEN_E10.md) | ASR 后端核对、编码层停顿实验、Qwen4 提示与实际播报对照 |
@@ -17,6 +23,7 @@
 
 | 文档 | 查什么 |
 | --- | --- |
+| [Turn-taking 与 Barge-in · 附和、插话与让话](engineering/LISTENER_TIMING.md) | 可选的短反馈、静默决策和合成语音回放，含误播与回退检查，真人听审待做 |
 | [Pi 本地双工与全 Qwen 实测](engineering/PI_ALL_QWEN_DUPLEX.md) | 当前文字链路、CPU 与 GPU 分工、4B 与 MoE 选型、资源占用 |
 | [全 Qwen 链路算子总图](engineering/qwen-chain-operators.svg) · [本地缩放浏览](engineering/qwen-chain.html) · [LaTeX 源码](engineering/qwen-chain-formulas.tex) | 从麦克风到播放的 15 个区域，含 120 步运算、逐式符号说明、5 个手算示例和 5 组通用记号 |
 | [Qwen3-ASR 逐算子拆解](engineering/QWEN3_ASR_OPERATORS.md) · [矢量图](engineering/qwen3-asr-operators.svg) | 从 25,600 个采样点到首个转写 token，逐层核对张量、权重、残差和 KV |

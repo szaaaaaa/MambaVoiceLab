@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>什么时候开口 · 双工语音盲听</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f4ef;color:#172e2c;font:16px/1.65 "Microsoft YaHei",sans-serif}
+main{width:min(730px,92%);margin:5vh auto}header,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{font-size:13px;letter-spacing:1px;padding-bottom:12px;border-bottom:1px solid #c8d1c8}
+h1{font-size:clamp(26px,5vw,36px);margin:26px 0 6px;letter-spacing:-1px}p{margin:0 0 18px;color:#506560}
+section{background:white;border:1px solid #d6e0d7;padding:clamp(16px,4vw,28px);border-radius:16px}
+.line{padding:8px 0}.line strong{font:700 21px/1.6 Georgia,serif;color:#106756;min-width:24px}
+audio{width:100%;height:42px}small{color:#53716a}fieldset{border:0;margin:20px 0 12px;padding:0}
+legend{font-weight:bold;margin-bottom:8px}button,textarea{font:inherit;border-radius:9px;padding:8px 15px;background:white;color:inherit;border:1px solid #b4c7bf}
+button{cursor:pointer}button:hover:enabled{background:#e2efe9}button[aria-pressed=true],button.primary{background:#0c6557;color:white;border-color:#0c6557}
+button.primary:hover:enabled,button[aria-pressed=true]:hover:enabled{background:#07473e}button:disabled{cursor:default;opacity:.42}
+#choices{display:flex;gap:8px;flex-wrap:wrap}textarea{width:100%;resize:vertical;font-size:14px}footer{margin-top:18px;flex-wrap:wrap}
+#notice{font-size:14px;color:#596963;margin:10px 0 0}progress{accent-color:#0c6557;height:9px;width:100%}#page{font-variant-numeric:tabular-nums}
+</style>
+<main>
+<header><b>VOICEAGENT　/　双工语音盲听</b><span id="page"></span></header>
+<progress id="progress" value="0"></progress>
+<h1>哪一版让你更愿意继续说？</h1>
+<p>想象你是正在讲话的人。听完同一段话的各个版本，留意有没有被打断、被盖住，或得到有用的提醒。</p>
+<section>
+<div id="tracks"></div>
+<small id="hint">每版至少完整听一遍，可反复播放。</small>
+<fieldset><legend>如果是你，会选哪一版？</legend><div id="choices"></div></fieldset>
+<textarea id="note" rows="2" placeholder="可选，记下你想停下来、重说或希望对方回应的地方" aria-label="听感备注"></textarea>
+<footer><button id="prev">上一组</button><button id="save">导出记录</button><button class="primary" id="next">下一组</button></footer>
+<p role="status" id="notice"></p>
+</section>
+<p style="margin-top:14px"><small>合成语音 · 耳机试听 · 全程离线。页面不录音，不上传。关闭前请导出记录。</small></p>
+</main>
+<script>
+const data = /* E15_AUDIO */ [];
+const el = id => document.getElementById(id);
+const shuffle = a => {
+  for (let i=a.length-1;i>0;i--) {
+    const j=Math.floor(Math.random()*(i+1));
+    [a[i],a[j]]=[a[j],a[i]];
+  }
+  return a;
+};
+const groups = shuffle(data.map(row=>({...row, versions:shuffle(row.versions), heard:[], choice:null, note:""})));
+let pos=0;
+const letter=i=>String.fromCharCode(65+i);
+function refresh() {
+  const g=groups[pos], ready=g.heard.length===g.versions.length;
+  el("progress").value=groups.filter(item=>item.choice).length;
+  el("hint").textContent=ready?"已听完这一组，可以选择或重听。":"每版至少完整听一遍，可反复播放。";
+  for (const button of el("choices").children) {
+    button.disabled=!ready;
+    button.setAttribute("aria-pressed",String(g.choice===button.textContent));
+  }
+  el("next").disabled=!g.choice;
+}
+function render() {
+  const g=groups[pos];
+  el("page").textContent="第 "+(pos+1)+" / "+groups.length+" 组";
+  el("progress").max=groups.length;
+  el("prev").disabled=pos===0;
+  el("next").textContent=pos===groups.length-1?"完成并导出":"下一组";
+  el("notice").textContent="";
+  el("note").value=g.note;
+  el("note").oninput=()=>{g.note=el("note").value;};
+  for(const audio of document.querySelectorAll("audio")) audio.pause();
+  el("tracks").replaceChildren();
+  el("choices").replaceChildren();
+  g.versions.forEach((v,i)=>{
+    const row=document.createElement("div"), label=document.createElement("strong"), audio=document.createElement("audio");
+    row.className="line"; label.textContent=letter(i);
+    audio.controls=true; audio.src=v.src; audio.setAttribute("aria-label","版本 "+letter(i));
+    audio.onplay=()=>{for(const other of document.querySelectorAll("audio")) if(other!==audio) other.pause();};
+    audio.onended=()=>{
+      if(!g.heard.includes(i)) g.heard.push(i);
+      refresh();
+    };
+    audio.onerror=()=>{el("notice").textContent="音频无法加载，请重新打开完整的离线文件。";};
+    row.append(label,audio); el("tracks").append(row);
+  });
+  for(const label of [...g.versions.map((_,i)=>letter(i)),"都可以","都打扰","拿不准"]) {
+    const button=document.createElement("button");
+    button.textContent=label; button.onclick=()=>{g.choice=label;refresh();};
+    el("choices").append(button);
+  }
+  refresh();
+}
+function save() {
+  const rows=groups.map(g=>({sample:g.id,order:g.versions.map(v=>v.arm),heard:g.heard.map(letter),choice:g.choice,note:g.note}));
+  const blob=new Blob([JSON.stringify({run:data[0].run,rows},null,2)],{type:"application/json"});
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(blob);link.download="E15-"+Date.now()+".json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  el("notice").textContent="已请求导出 "+rows.filter(r=>r.choice).length+" 组选择，请检查浏览器下载记录。";
+}
+el("save").onclick=save;
+el("prev").onclick=()=>{if(pos>0){pos--;render();}};
+el("next").onclick=()=>{if(pos===groups.length-1) save();else{pos++;render();}};
+if(groups.length) render();
+else el("notice").textContent="这是模板，请打开生成的完整盲听文件。";
+</script>
+</html>

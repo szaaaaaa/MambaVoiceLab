@@ -48,6 +48,7 @@ from inference.protocol import (
 )
 from inference.runtime_manager import VALID_TURN_STRATEGIES, InferenceRuntimeManager, wav_bytes_to_pcm16_16k
 from inference.tts.base import TTSChunk
+from inference.turn_adapter.listener import CUE_TAG, Listener
 from inference.turn_adapter.shared_tail import SharedTail
 from inference.turn_adapter.smart_turn import SMART_TURN_SAMPLES
 
@@ -587,6 +588,15 @@ def create_app(
         weak_speech_until_ms = 0.0
         last_partial = ""
         prepare_first_clause = False
+        listener_mode = os.getenv("VOICE_AGENT_LISTENER", "off")
+        listener: Listener | None = None
+
+        def stop_cue() -> None:
+            if listener and local_controller == (ws_id, session_id):
+                cur = daemon.current_cursor()
+                if cur.mode != "idle" and cur.generation_id.startswith("listener:"):
+                    daemon.cancel(CUE_TAG)
+
         preview_id = preview_text = ""
         barge_in_cancelled = False
         playback_overlap = False
@@ -648,6 +658,8 @@ def create_app(
                     record_event("asr.error", "asr", operation="finalize", error_type=type(exc).__name__)
                 raise
             final_ms = trace_ms()
+            if listener and listener.text.strip() != final_out.partial_text.strip():
+                stop_cue()
             if preview_text != final_out.partial_text.strip():
                 preview_id = ""
             preview_text = ""
@@ -709,7 +721,8 @@ def create_app(
             sess = runtime.get_session(session_id)
             if audio_mode == "local_device":
                 cur = daemon.current_cursor()
-                sess.assistant_speaking = cur.mode in ("playing", "ducked")
+                cue_active = listener is not None and cur.generation_id.startswith("listener:")
+                sess.assistant_speaking = not cue_active and cur.mode in ("playing", "ducked")
                 if sess.in_speech and sess.assistant_speaking:
                     playback_overlap = True
 
@@ -780,6 +793,9 @@ def create_app(
                             reason, timeout_ms = "possible_resume", grace_ms
             starting = not sess.in_speech and vad_prob >= runtime.vad_start_threshold
             if starting:
+                if listener:
+                    stop_cue()
+                    listener.begin()
                 utterance_id = uuid4().hex
                 preview_id = preview_text = ""
             frame_trace = utterance_id if starting or sess.in_speech else None
@@ -876,6 +892,33 @@ def create_app(
             last_partial = asr_out.partial_text if sess.in_speech else ""
             if shared_tail is not None and sess.in_speech:
                 shared_tail.observe(asr_out, speech_frame, pcm16.size / 16)
+            if listener and sess.in_speech and local_controller == (ws_id, session_id):
+                # SenseVoice can repeat the previous text until its next decode, even during silence.
+                if speech_frame:
+                    listener.fresh = False
+                if asr_out.decoded:
+                    listener.fresh = True
+                eligible = (
+                    not push_to_talk and not playback_overlap and not barge_in_cancelled
+                    and last_speech_pts_ms - sess.speech_start_pts_ms >= 2000
+                    and (not silent or vad_prob < runtime.vad_end_threshold / 2)
+                    and (queued_ms is None or trace_ms() - queued_ms < 100)
+                )
+                decision = listener.observe(last_partial, pts_ms, silence_ms if silent else 0, eligible,
+                                            covered=listener.fresh and asr_out.covers_voice)
+                if decision:
+                    stage, action = decision
+                    queued = False
+                    cut_short = False
+                    if stage == "withdraw":
+                        cursor = daemon.current_cursor()
+                        cut_short = cursor.generation_id == f"listener:{utterance_id}" and cursor.mode != "idle"
+                        stop_cue()
+                    elif listener_mode == "play" and listener.engine is runtime.active_tts:
+                        queued = listener.play(action, daemon, output_device, utterance_id)
+                    trace_latency(utterance_id, f"listener_{stage}", trace_ms(), action=action,
+                                  ptsMs=pts_ms, silenceMs=silence_ms if silent else 0, queued=queued,
+                                  cutShort=cut_short)
             if prepare_first_clause and sess.in_speech:
                 # Keep the real endpoint unchanged. Resuming speech or revising
                 # the transcript invalidates the speculative audio.
@@ -1024,6 +1067,8 @@ def create_app(
                     if audio_mode == "local_device":
                         if local_controller != (ws_id, session_id):
                             return
+                        if chunk.chunk_index == 0:
+                            stop_cue()
                         cursor = daemon.enqueue_tts_pcm24k(
                             chunk.pcm16,
                             turn_id=envelope.turn_id or "",
@@ -1145,6 +1190,8 @@ def create_app(
                 for trace_id, segment, onset_ms in daemon.take_trace_onsets():
                     trace_latency(trace_id, "audio_out", onset_ms, segment=segment)
                 cur = daemon.current_cursor()
+                if listener and cur.generation_id.startswith("listener:"):
+                    continue
                 key = (cur.mode, cur.played_char_index, cur.generation_id)
                 if key == last_key:
                     continue
@@ -1239,6 +1286,7 @@ def create_app(
                             }), mirror_observers=False)
                         continue
                     if envelope.type == "session.init":
+                        stop_cue()
                         new_role = str(envelope.payload.get("role", "controller"))
                         role = "observer" if new_role == "observer" else "controller"
                         if role == "observer":
@@ -1289,6 +1337,14 @@ def create_app(
                                     await asyncio.to_thread(runtime.set_tts_engine, str(envelope.payload["tts_engine"]))
                             except ValueError:
                                 pass
+                        if prepare_first_clause and listener_mode in ("shadow", "play"):
+                            listener = listener or Listener()
+                            listener.begin()
+                            if listener_mode == "play" and daemon.headphones and runtime.tts_engine in ("melo", "qwen3_trt"):
+                                async with model_op_lock:
+                                    await listener.prepare(runtime.active_tts)
+                        else:
+                            listener = None
                         runtime.get_session(session_id)
                         await broadcast_to_observers(_gpu_snapshot_event(session_id))
 
@@ -1322,10 +1378,12 @@ def create_app(
                                 await ws.close(code=1011)
                                 return
                         elif action in ("stop_mic", "ptt_up"):
+                            stop_cue()
                             daemon.stop_capture()
                             # Capture callbacks posted before stop must reach ASR before finalizing.
                             await asyncio.sleep(0)
                             await local_mic_queue.join()
+                            stop_cue()
                             sess = runtime.get_session(session_id)
                             if action == "ptt_up" and sess.in_speech:
                                 await finish_utterance(trace_ms(), manual=True)

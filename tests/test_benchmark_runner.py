@@ -19,6 +19,7 @@ from evaluation.end_to_end.interaction_metrics import interaction_metrics
 from evaluation.end_to_end.run_pi_replay import (
     attach_input_scores,
     prepare_reviewed,
+    run as run_pi_replay,
     summarize,
     validate_conversation_order,
 )
@@ -799,3 +800,15 @@ def test_system_rounds_reverse_process_order_without_losing_pairing(tmp_path, mo
         item["comparisons"][0]["latency_delta_ms"]["ttfs_ms"]["energy_proxy"]["p50"] for item in reports["rounds"]
     ]
     assert deltas == [1, -1]
+
+
+@pytest.mark.parametrize("split,asr,strategy", [
+    ("acceptance", "sensevoice", "hybrid"),
+    ("regression", "qwen3_gguf", "hybrid"),
+    ("regression", "sensevoice", None),
+])
+def test_playback_rules_require_explicit_sensevoice_hybrid_regression(tmp_path, split, asr, strategy):
+    output = tmp_path / "replay"
+    with pytest.raises(ValueError, match="Playback rules"):
+        run_pi_replay(asr, "melo", None, None, output, split=split, turn_strategy=strategy, playback_rules=True)
+    assert not output.exists()

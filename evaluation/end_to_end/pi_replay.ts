@@ -162,7 +162,7 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
     },
   };
   const controller = new PiVoiceSessionController(host, {
-    sharedTail: voice_settings.shared_tail,
+    sharedTail: playbackRules || voice_settings.shared_tail,
     transport, autoSpawnBackend: false, sessionId: soakSeconds !== undefined ? "soak" : continuous ? first.session_id : first.id,
     playbackProfile, turnStrategy: voice_settings.turn_strategy, bargeIn: voice_settings.barge_in, apiBase: base,
   });
@@ -369,6 +369,9 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
       max_jitter_ms, clock_sync_error_ms: synchronization.error_ms, early_commit: early,
       overlap_confirmed: overlap ? overlapConfirmed : null, old_audio_replayed: oldReplay,
       stop_confirmed: stopping ? stopConfirmed : null,
+      // Signed offset even on failed stops. A negative value means audio ended before cancel.
+      old_audio_after_cancel_ms: cancelAt !== undefined && oldStopped !== undefined
+        ? oldStopped + synchronization.offset - cancelAt : null,
       software_resume_ms: keepPlaying && ok ? resumed : null,
       speech_start_ms: ignore ? null : speechStart,
       speech_end_ms: ignore ? null : speechEnd,
@@ -464,6 +467,9 @@ async function runSession(base: string, trials: ReplayCase[], resetPeak: boolean
 const [base, casesPath, outPath, mode, profile = "headphones"] = process.argv.slice(2);
 if (profile !== "headphones" && profile !== "speakers") throw new Error("Unknown playback profile");
 const playbackProfile: PlaybackProfile = profile;
+// Toggle only the controller's overlap rules. The service keeps its normal endpoint policy.
+const playbackRules = process.argv.slice(7).includes("playback-rules");
+const ruleSettings = playbackRules ? { playback_rules: true } : {};
 if (!base || !casesPath || !outPath) throw new Error("Expected local API URL, replay cases JSON, and output JSON");
 const cases = JSON.parse(await readFile(casesPath, "utf8")) as ReplayCase[];
 if (!cases.length) throw new Error("Replay has no cases");
@@ -480,7 +486,7 @@ if (mode !== undefined && mode !== "" && !streamedTts) {
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error("Expected positive soak seconds");
   const started = performance.now();
   const samples = await runSession(base, cases, true, seconds);
-  await writeFile(outPath, JSON.stringify({ warmup, samples, soak_elapsed_ms: performance.now() - started }, null, 2) + "\n");
+  await writeFile(outPath, JSON.stringify({ ...ruleSettings, warmup, samples, soak_elapsed_ms: performance.now() - started }, null, 2) + "\n");
 } else {
   const samples = [];
   for (let index = 0; index < cases.length;) {
@@ -490,5 +496,5 @@ if (mode !== undefined && mode !== "" && !streamedTts) {
     samples.push(...await runSession(base, cases.slice(index, after), index === 0, undefined, streamedTts));
     index = after;
   }
-  await writeFile(outPath, JSON.stringify({ warmup, samples }, null, 2) + "\n");
+  await writeFile(outPath, JSON.stringify({ ...ruleSettings, warmup, samples }, null, 2) + "\n");
 }

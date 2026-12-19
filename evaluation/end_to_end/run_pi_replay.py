@@ -455,7 +455,10 @@ def run(
     turn_strategy=None,
     barge_in=None,
     playback_profile=None,
+    playback_rules=False,
 ):
+    if playback_rules and (split != "regression" or asr != "sensevoice" or turn_strategy != "hybrid"):
+        raise ValueError("Playback rules require a SenseVoice hybrid regression")
     if reviewed is None and split != "regression":
         raise ValueError("Acceptance requires an explicit reviewed manifest")
     if cluster_by not in CLUSTER_BY or split == "acceptance" and cluster_by not in ACCEPTANCE_CLUSTER_BY.values():
@@ -534,6 +537,8 @@ def run(
                 mode = "streamed-tts"
                 timeout = 460 * (len(cases) + 1)
             cmd += [mode, playback_profile]
+            if playback_rules:
+                cmd.append("playback-rules")
             subprocess.run(cmd, cwd=REPO_ROOT, check=True, timeout=timeout)
             with urlopen(f"{base}/benchmark/gpu-memory", timeout=10) as response:
                 memory = json.load(response)
@@ -556,6 +561,10 @@ def run(
         raise ValueError("Runtime config changed during replay")
     if code_sha256() != initial_code_sha256:
         raise ValueError("Benchmark or runtime code changed during replay")
+    if playback_rules:
+        if report.get("playback_rules") is not True or voice_settings.get("shared_tail"):
+            raise ValueError("Expected controller-only playback rules")
+        report["voice_settings"]["playback_rules"] = True
     report["runtime_config_sha256"] = config_sha256
     report["code_sha256"] = initial_code_sha256
     report["split"] = split
@@ -607,6 +616,8 @@ if __name__ == "__main__":
         "--soak-seconds", type=int, help="Repeat standalone responses on one Pi connection for this duration"
     )
     parser.add_argument("--streamed-tts", action="store_true", help="Replay paced technical text deltas through Pi")
+    parser.add_argument("--playback-rules", action="store_true",
+                        help="Regression only: enable existing playback rules in the Pi controller")
     add_pipeline_arguments(parser)
     args = parser.parse_args()
     if args.split == "acceptance" and (args.reviewed is None or args.limit is not None):
@@ -630,5 +641,6 @@ if __name__ == "__main__":
         turn_strategy=args.turn_strategy,
         barge_in=args.barge_in,
         playback_profile=args.playback_profile,
+        playback_rules=args.playback_rules,
     )
     sys.exit(bool(report["summary"]["backend_errors"] or report["warmup"].get("error")))

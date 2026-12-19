@@ -42,6 +42,8 @@
 - **B70**（2026-12-14）｜用增量模式合成同一句话后，回听识别结果把“词序”写成了“持序”。
 - **B75**（2026-12-15）｜在 Qwen4 口语提示实验中，助手解释位置编码时说到“没有”就停了，描述结构图时也只念了开头。
 
+- **B101**（2026-12-18）｜启用短反馈后，两次合成回环都把“三千元”识别成了“3000人”。
+
 ## 四、回声消除（AEC 与防自激）
 
 - **B07**（2026-12-01）｜电脑外放播报时，助手自己的声音被麦克风收进去后，还没来得及被当作回声过滤掉，就提前触发了打断，甚至把自己的话当成了用户新发的消息。
@@ -93,6 +95,10 @@
 - **B72**（2026-12-14）｜助手说话时，用户说“对对对，没错”会打断回答，说“可以停下吗”又会被当成新问题。
 - **B73**（2026-12-14）｜用户说到“梅西在哪些”停顿一下，助手就把前半句当成了完整问题。
 - **B74**（2026-12-14）｜Qwen4 启用提前判停后，文字更早定稿，多数问题却要等更久才能听到回答。
+
+- **B99**（2026-12-18）｜用户在短暂停顿后继续讲话时，助手刚说出提醒的开头就停了。
+- **B100**（2026-12-18）｜同样的预算错误和叙述停顿换成实际语音输入后，助手有时不再提醒或附和。
+- **B102**（2026-12-18）｜普通话追问回放中，控制器要求停止后，旧回答仍在软件播放队列里发声。
 
 ---
 
@@ -158,7 +164,7 @@
 | **B56** | 2026-12-14 | `models/local-voice/cuda13/llama-server.exe`、`outputs/qwen4-1214/probe.py` | b11539 能识别 qwen4exp 架构，但加载 UD-IQ2_XXS 时不支持 qwen4 分词器，进程返回 1。 | 实验单独使用 b13171，保留原运行库。相同权重及参数下启动成功率从 0/1 变为 1/1，7 条中文输入均有输出。详见 `outputs/qwen4-1214/standalone*-llama.log`。 |
 | **B57** | 2026-12-14 | `outputs/qwen4-1214/replay.ts`、`packages/pi-voice/src/local-dialogue.ts` | 实验模型只接收文字，没有查询工具，仍生成肯定的状态结论，原提示未能约束不确定回答。 | 部分缓解。两轮原提示均误报数据库状态，强化能力边界后一次复测未误报，仍未澄清错误缩写。保留 4B 默认，对未验证的操作结果及含混术语增加独立回归后再考虑切换。 |
 | **B58** | 2026-12-14 | `inference/asr/qwen_gguf.py`、`data/eval_sets/dialogue/pi100/q68.pcm` | 三次回放的定稿都将总数问题变成了小盒子数问题，尚未分离输入合成发音与识别误差。 | 待验证。用同文真人录音、合成输入分别对照整句离线识别和流式定稿，检查问题范围和否定词是否保留。 |
-| **B59** | 2026-12-14 | `inference/server.py`、`packages/interaction/turn-manager.ts`、`outputs/pi-quality-1214/voice.ts` | 第 83 题三组均先定稿“真。”再定稿“洗完车就下大雨了。”，首音早于整句能量尾点 704–1166 ms，未区分语音检测与断句规则的作用。 | 待验证。保留两次定稿和音频，逐帧检查弱语音、停顿和提交时序，回归时同时检查正常单字回复延迟。 |
+| **B59** | 2026-12-14 | `inference/server.py`、`packages/interaction/turn-manager.ts`、`outputs/pi-quality-1214/voice.ts` | 第 83 题三组均先定稿“真。”再定稿“洗完车就下大雨了。”，首音早于整句能量尾点 704–1166 ms，未区分语音检测与断句规则的作用。 | 待验证。保留两次定稿和音频，逐帧检查弱语音、停顿和提交时序，回归时同时检查正常单字回复延迟。2026-12-18 [E20](research/E20_PI_BARGE.md#结果与取舍) 追问首字在三趟中都先被单独提交，随后再次取消和提交，首次提交约早 2.63 秒。 |
 | **B60** | 2026-12-14 | `packages/pi-voice/src/local-dialogue.ts`、`outputs/pi-quality-1214/qwen.jsonl` | 第 42、44 题没有图像输入或工具返回，4B 沿用原提示仍直接生成了颜色和操作成功的结论。 | 待验证。对照补充感知和执行边界前后的未见题，检查虚报与误拒答，尤其要保留从前文提取已知事实的能力。 |
 | **B61** | 2026-12-14 | `packages/pi-voice/src/local-dialogue.ts`、`packages/pi-voice/src/voice-session.ts`、`packages/speech/tts-client.ts` | 在 13 条回放中，首个文字片段中位 497 ms，首段要等第 6 个字符起出现标点或生成结束才送合成，中位 857 ms，晚于定稿的 644 ms，只有 1 条复用预合成。 | 部分缓解。见 `outputs/qwen4-speed-1214/report.md` 与 `outputs/q4-stages-1214/report.md`。调整分段且每轮最多提前试算一次，完整回放首音中位 1231 → 1119 ms，P95 1384 → 1318 ms，一秒内 1 → 3 条。 |
 | **B62** | 2026-12-14 | `outputs/qwen4-speed-1214/post.ts`、`outputs/qwen4-speed-1214/trtMoEShort.json` | 实验提示要求直接下结论，tech-004 的转写还有“手字”误识别，回答编造了编码器性能变化，单次采样无法区分各因素影响。 | 短首句实验未上线。另测缺少信息先澄清的提示，同题恢复追问，仍需独立复测。 |
@@ -171,7 +177,11 @@
 | **B69** | 2026-12-14 | `inference/asr/nemotron_streaming.py`、`outputs/e09/baseline/samples.json` | 弱声样本触发了 VAD，但 Qwen3-ASR Q4_K 转写错误，停令匹配失败。 | 未解决。与 B35 的漏检分开统计，不能把“影像”直接当成停令。 |
 | **B70** | 2026-12-14 | `evaluation/tts/qwen4_incremental.py` | 改为逐帧送入后续文字后，两组试验均在同一处出现回识差异，发音和回识的影响尚未分离。 | 暂留离线实验，Pi 保留原合成路径。增加同音词对照与人工听辨。 |
 | **B71** | 2026-12-14 | `inference/asr/nemotron_streaming.py`、`models/turn_adapter/causal_gru_best.onnx.json` | GGUF 路径提供对数频谱，检查点声明 ASR 编码器特征。13 个句尾的完成概率均不及 0.001，错配的单独影响待验证。 | 保留 Hybrid，E09 直接使用已有频谱、静音和转写稳定性，暂不采纳该权重的分数。 |
-| **B72** | 2026-12-14 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts` | 短附和超出词表或时长限制，礼貌停令在取消后仍走新消息提交。 | [E09](engineering/QWEN4_E09.md) 实验增加限时整句附和判断和播报期停令识别，含后续任务时保留提交。 |
+| **B72** | 2026-12-14 | `packages/interaction/turn-manager.ts`、`packages/pi-voice/src/voice-session.ts` | 短附和超出词表或时长限制，礼貌停令在取消后仍走新消息提交。 | [E09](engineering/QWEN4_E09.md) 实验增加限时整句附和判断和播报期停令识别，含后续任务时保留提交。2026-12-18 [E19](research/E19_BARGE_IN.md#定稿与部分转写结果) 固定边界重放中，未启用该规则的 SenseVoice 路径误取消 9/11 次附和、错分 9/9 条纯停令。[同轨迹重评分](research/E19_BARGE_IN.md#播报规则配对结果)启用已有的播报规则后分别降至 5/11 和 4/9，仍未解决，未改通话配置。2026-12-18 [E20](research/E20_PI_BARGE.md#结果与取舍) 新录音首组两臂均误取消 6/6、纯停错交 3/3。逆序遇超时中断，不扩大使用。 |
 | **B73** | 2026-12-14 | `inference/server.py`、`inference/turn_adapter/shared_tail.py` | ASR 在不完整短语后加问号，正常 600 ms 等待比句中停顿短。 | [E09](engineering/QWEN4_E09.md) 在部分未完短语后延长至 1,500 ms，仍不能覆盖超长停顿。 |
 | **B74** | 2026-12-14 | `packages/pi-voice/src/local-dialogue.ts`、`inference/server.py`、`outputs/e09/qwen4-comparison.json` | 预合成命中从 4 条降至 1 条，模型首字 P95 晚 287 ms，尚未分离负载波动和提前判停的影响。 | [E09](engineering/QWEN4_E09.md) 默认关闭。分开复测插话规则和判停，逐题核对首段何时可用。 |
 | **B75** | 2026-12-15 | `packages/pi-voice/src/local-dialogue.ts`、`packages/speech/tts-client.ts` | [E10](research/QWEN_E10.md) 第一版口语提示下，两题生成达到 144 token 上限。第 5 题停在半句，第 7 题把结构写进播报会跳过的代码块。播放进度完成只代表已提交的语段播完。 | 不采用该提示。对照短答与纯口语约束，复核原文和实际送入合成的文字，保留原版回退。 |
+| **B99** | 2026-12-18 | `inference/turn_adapter/listener.py`、[开口时机回放](engineering/LISTENER_TIMING.md) | 500 ms 停顿中，首版从第 240 ms 才开始播完整问句，用户续说时触发让话。 | 缩短反馈，过滤超长片段，澄清只记录建议，保留续说即停。更短停顿仍可能中断，需真人听审。 |
+| **B100** | 2026-12-18 | `inference/turn_adapter/listener.py`、`inference/server.py`、[输入复核](engineering/LISTENER_TIMING.md) | 原规则不接受“3万”，SenseVoice 解码间隔内持续重置稳定时长。 | 兼容中文量级，分离文本变化与解码覆盖检查，保留待解码禁止开口的限制。 |
+| **B101** | 2026-12-18 | `inference/turn_adapter/listener.py`、[普通回答合成复核](engineering/LISTENER_TIMING.md) | 开启预合成后同文的 SenseVoice 回识有一字差异，暂未分离 Melo 发音波动与回识误差。 | 保留关闭对照，扩大同文复测并人工复听，未解决。 |
+| **B102** | 2026-12-18 | `evaluation/end_to_end/pi_replay.ts`、`inference/server.py`、`inference/audio_io.py` | [E20](research/E20_PI_BARGE.md#首轮中断) 原配置追问取消后旧音频超过宽限，未发现取消后的旧合成块。消息调度与队列清除的贡献尚待分离。 | [E20 正式回放](research/E20_PI_BARGE.md#结果与取舍) 复核两例，旧分块迟到约 859 ms 时旧声仅延续 51.43 ms，另一例旧声延续 122.40 ms。保留两项判据，待测服务端收取取消与清队列时间。 |
