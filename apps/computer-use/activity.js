@@ -12,6 +12,7 @@ function createActivity(el) {
   const sources = {voice:"语音", text:"文字", wav:"录音"};
   const metrics = [
     ["asrMs","转写","最后一段音频的识别用时"],
+    ["earlyMs","提前打开","从识别到应用名至核对前台，可与收音重叠"],
     ["planMs","规划","从定稿到生成操作或答案，含视觉处理"],
     ["firstMs","视觉首字","本次视觉推理至首字，包含在规划时间内"],
     ["latencyMs","响应","提交至开始执行"],

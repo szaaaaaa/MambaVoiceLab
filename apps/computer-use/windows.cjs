@@ -1,9 +1,10 @@
-const {spawn} = require("node:child_process");
-const {existsSync} = require("node:fs");
+const {spawn, execFile} = require("node:child_process");
+const {existsSync, mkdtempSync, unlinkSync, rmdirSync} = require("node:fs");
 const {join} = require("node:path");
 const {createInterface} = require("node:readline");
 const {setTimeout: delay} = require("node:timers/promises");
-const {isDeepStrictEqual} = require("node:util");
+const {isDeepStrictEqual, promisify} = require("node:util");
+const run = promisify(execFile);
 const {captureDesktop, toPixels} = require("./desktop.cjs");
 const {describe, validPlan, clickPatch, direct, autoPlan} = require("./tools.cjs");
 
@@ -67,6 +68,29 @@ function sameInput(a, b) {
 
 const folders = ["downloads", "documents", "desktop", "pictures"];
 const calculatorApps = ["calculator","calc","calculatorapp"];
+let reader;
+async function buildReader() {
+  const dir = mkdtempSync(join(require("node:os").tmpdir(), "mamba-calc-"));
+  const exe = join(dir, "CalculatorDisplay.exe");
+  const framework = join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319");
+  process.once("exit", () => {
+    try { unlinkSync(exe); rmdirSync(dir); } catch {}
+  });
+  await run(join(framework,"csc.exe"), ["/nologo", "/out:"+exe,
+    ...["UIAutomationClient","UIAutomationTypes","WindowsBase"].map(lib=>"/r:"+join(framework,"WPF",lib+".dll")),
+    join(__dirname,"CalculatorDisplay.cs")], {windowsHide:true,timeout:8000});
+  return exe;
+}
+async function calculatorDisplay(state) {
+  if (!calculatorApps.includes(state.app)) throw Error("请先切到计算器");
+  reader ??= buildReader();
+  try {
+    const {stdout} = await run(await reader, [state.hwnd,String(state.pid)], {windowsHide:true,timeout:2500});
+    return stdout.trim();
+  } catch {
+    throw Error("未能读取计算器显示，请检查是否在标准计算模式");
+  }
+}
 async function launch(target) {
   if (folders.includes(target)) {
     const {app, shell} = require("electron");
@@ -120,7 +144,7 @@ function desktopActions(request, open = launch, capture = captureDesktop, patch 
         const expected = {browser:["msedge","chrome"], calculator:calculatorApps,
           notepad:["notepad"]}[plan.target] ?? ["explorer"];
         if (next.foreground && expected.includes(next.app)) {
-          return {message:describe(plan,state) + " · 已检测到前台窗口 " + next.app};
+          return {message:describe(plan,state) + " · 已检测到前台窗口 " + next.app, state:next};
         }
       }
       throw Error("已发送打开请求，未检测到对应的前台窗口，请手动核对");
@@ -145,6 +169,14 @@ function desktopActions(request, open = launch, capture = captureDesktop, patch 
       }
       plan = {...plan, value:toPixels(state.display,plan.value)};
     }
+    if (plan.action === "calculate") {
+      const displayed = await calculatorDisplay(current);
+      signal.throwIfAborted();
+      if (!calculatorApps.includes(current.app) || !current.foreground) throw Error("请先切到计算器");
+      if (state.replaceResult != null && displayed !== state.replaceResult) {
+        throw Error("计算器内容已改变。请说“继续，乘三十”或重新说完整算式。");
+      }
+    }
     let expected = current;
     const steps = plan.action === "scroll" ? 5 : 1;
     for (let i = 0; i < steps; i++) {
@@ -153,6 +185,16 @@ function desktopActions(request, open = launch, capture = captureDesktop, patch 
       const next = await request({op:"execute", expected, plan});
       // Record the completed step even if its readback ends a scroll.
       switch (plan.action) {
+        case "calculate": {
+          onDispatch("计算器 · 已输入 " + plan.value);
+          await delay(140, null, {signal});
+          const display = await calculatorDisplay(current);
+          const actual = await readState();
+          if (!sameInput(next,actual) || !sameState(current,actual)) throw Error("计算时窗口或输入发生变化");
+          const message = "计算器 · " + plan.value + " · 显示 " + display;
+          onDispatch(message);
+          return {message, state:actual, display};
+        }
         case "close": {
           const message = "已发送关闭计算器请求";
           onDispatch(message);
@@ -169,10 +211,10 @@ function desktopActions(request, open = launch, capture = captureDesktop, patch 
       }
       expected = next;
     }
-    return {message:plan.action === "focus" ? "已切换到 " + expected.app :
+    return {state:expected, message:plan.action === "focus" ? "已切换到 " + expected.app :
       "已向 " + current.app + " 发送" + ({click:"单击", type:"文字", scroll:"滚动", key:"快捷键"})[plan.action]};
   }
-  return {readState, sameState, sameInput, grab, execute, direct, autoPlan, describe, validPlan};
+  return {readState, sameState, sameInput, grab, execute, direct, autoPlan, describe, validPlan, calculatorDisplay};
 }
 
 module.exports = {startWindows, desktopActions};

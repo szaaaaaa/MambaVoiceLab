@@ -61,6 +61,18 @@ function desktop(automatic = false) {
 }
 
 describe("Desktop voice controller", () => {
+  it("uses only the corrected operand and rejects an ambiguous revision", async () => {
+    const {controller, request, execute} = desktop(true);
+    const calc = {...target, app:"calc", hwnd:"81"};
+    request.mockResolvedValue(calc);
+    execute.mockResolvedValue({message:"10500"});
+    await controller.submit("三百五十乘以二十，不，改成三十。");
+    await controller.submit("三百五十乘以二十，不，改成那个。");
+    expect(execute.mock.calls.map(call => call[1])).toEqual([
+      {decision:"execute", action:"calculate", target:"current", value:"350*30"},
+    ]);
+  });
+
   it("opens then closes the foreground calculator on final speech without waiting for a frame", async () => {
     const {controller, request, open, events, transcribe, plan} = desktop(true);
     const calc = {...target, app:"calc", hwnd:"81"};

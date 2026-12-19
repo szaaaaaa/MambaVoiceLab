@@ -3,6 +3,7 @@
 import ctypes as c
 import json
 import ntpath
+import re
 import sys
 import time
 import unicodedata
@@ -61,6 +62,9 @@ def validate(plan, app):
     if action == "focus" and isinstance(target, str) and target in GROUPS and value is None:
         return
     if target == "current":
+        if (action == "calculate" and group(app) == "calculator" and isinstance(value, str)
+                and re.fullmatch(r"(?:(?:[0-9]{1,10}(?:\.[0-9]{1,5})?)?[+*/-])?[0-9]{1,10}(?:\.[0-9]{1,5})?", value)):
+            return
         if action == "close" and value == "calculator" and group(app) == "calculator":
             return
         if action == "key" and isinstance(value, str) and value in KEYS.get(group(app), {}):
@@ -105,6 +109,14 @@ class Input(c.Structure):
 
 
 def key_inputs(app, action, value):
+    if action == "calculate":
+        # Continue from the displayed number for a leading operator. Escape clears a fresh expression.
+        ops = {"+": 0x6B, "-": 0x6D, "*": 0x6A, "/": 0x6F, ".": 0x6E}
+        keys = [] if value[0] in ops else [0x1B]
+        keys.extend(ops.get(ch, ord(ch)) for ch in value)
+        if any(ch in "+-*/" for ch in value):
+            keys.append(0x0D)
+        return [Input(kind=1, key=Key(k, 0, flags)) for k in keys for flags in (0, 2)]
     if action == "type":
         raw = value.encode("utf-16-le")
         return [Input(kind=1, key=Key(0, int.from_bytes(raw[i:i+2], "little"), flags))

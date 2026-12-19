@@ -1,6 +1,6 @@
 # MambaVoiceLab 架构演变与下一阶段目标
 
-**2026-12-16 · 两条研究线共用本机语音输入。** 自然对话研究听懂语气、适时附和、自然表达和及时让话。电脑操作研究在 Windows 上根据语音和界面状态执行、停手与核验，关闭 TTS。下表的语音首音和停声目标只适用于对话。立项、排期和复盘见[实验计划](research/EXPERIMENT_PLAN.md)。
+**2026-12-16 · 两条研究线共用本机语音输入。** 自然对话研究听懂语气、适时附和、自然表达和及时让话。电脑操作研究在 Windows 上根据语音和界面状态执行、停手与核验，关闭 TTS。下表的语音首音和停声目标只适用于对话。研究立项、排期和复盘见[实验计划](research/EXPERIMENT_PLAN.md)。Windows 助手版本、验收和交付见[产品计划](product/PRODUCT_PLAN.md)。
 
 [项目入口](../../README.md) · [本地双工实测](engineering/PI_ALL_QWEN_DUPLEX.md) · [E02 输入对照 操作与结果](research/E01_E02.md) · [评测手册](VoiceAgent_Benchmark_v2.md)
 

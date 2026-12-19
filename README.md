@@ -2,7 +2,7 @@
 
 MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评测**。日常聊天可以在笔记本上完成识别、回答和播报。需要操作工具时，将发言交给 Pi Agent。项目也保留独立听写、原生语音模型对照和桌面诊断。
 
-[研究实验计划](docs/live/research/EXPERIMENT_PLAN.md) · [架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E02 输入对照](docs/live/research/E01_E02.md) · [Qwen4 延迟实验](docs/live/engineering/QWEN4_E06_E08.md) · [E09 轮次与增量合成](docs/live/engineering/QWEN4_E09.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
+[Mamba Voice 产品计划](docs/live/product/PRODUCT_PLAN.md) · [研究实验计划](docs/live/research/EXPERIMENT_PLAN.md) · [架构演变与目标](docs/live/VoiceAgent_PRD.md) · [E02 输入对照](docs/live/research/E01_E02.md) · [Qwen4 延迟实验](docs/live/engineering/QWEN4_E06_E08.md) · [E09 轮次与增量合成](docs/live/engineering/QWEN4_E09.md) · [Windows 快速开始](#windows-快速开始) · [Benchmark v2.1](#benchmark-v21) · [文档索引](docs/README.md)
 
 ## 在 Windows 上试用语音操控
 
@@ -24,7 +24,7 @@ MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评
 
 在准备好模型和依赖的 Windows 工作区，首次安装或更新应用时先关掉窗口，再从仓库根目录执行 `npm run computer-use:install`。程序在 `release/Mamba Voice/Mamba Voice.exe`，图标指向该文件。保留整个程序目录和工作区内的模型、`.venv`、`inference`。开发时可用 `npm run computer-use` 直接启动源码。
 
-本地 [Qwen3-ASR、Qwen4 双分片及视觉投影](models/README.md)常驻，不加载 TTS。识别每约 800 ms 重算累计音频，安静约 480 ms 后定稿。Qwen4 流式输出视觉规划与读屏回答。已知固定口令不依赖读屏。详见 [CU10 实测与限制](docs/live/research/CU10_WINDOWS.md)。开发验证时先退出助手。`npm run computer-use:check-desktop` 读取真实屏幕并使用合成语音，禁用动作执行。`npm run computer-use:check-ui` 用模拟事件检查小看板，不访问真实桌面。`npm run computer-use:smoke` 只跑 [CU09 内嵌算子图回归](docs/live/research/CU09_MVP.md)。
+本地 [Qwen3-ASR、Qwen4 双分片及视觉投影](models/README.md)常驻，不加载 TTS。识别每约 800 ms 重算累计音频，安静约 480 ms 后定稿。Qwen4 流式输出视觉规划与读屏回答。已知固定口令不依赖读屏。详见 [CU10 实测与限制](docs/live/product/CU10_WINDOWS.md)。开发验证时先退出助手。`npm run computer-use:check-desktop` 读取真实屏幕并使用合成语音，禁用动作执行。`npm run computer-use:check-ui` 用模拟事件检查小看板，不访问真实桌面。`npm run computer-use:smoke` 只跑 [CU09 内嵌算子图回归](docs/live/research/CU09_MVP.md)。
 
 ## 在 Pi 中选择对话方式
 
@@ -34,7 +34,7 @@ MambaVoiceLab 为 Pi 提供**本地双工对话、语音任务会话和回归评
 | 让 Pi 处理任务 | 使用 Pi Agent 语音会话。下方快速开始演示命令行扩展。语言模型和工具由宿主配置，使用在线服务时对话内容可能发往远端。 |
 | 对比实验模型 | Haru-4B 按帧同时听说。要试新架构，先结束通话，选「本地双工」，将「本地推理」调成「自动分配」，再从「本地双工架构」选择 「E02 · 文字对照 0.8B + MeloTTS」或「E02 · Rush 0.8B + MeloTTS」。先核对[实验记录中的模型准备和可用范围](docs/live/research/E01_E02.md)。 |
 
-**[两条研究线](docs/live/research/EXPERIMENT_PLAN.md)** 分别探索自然语音对话和全本地电脑操作。[E12 三模型表征对齐](docs/live/research/E12_ALIGNMENT.md)和 [E13 多人同句复核](docs/live/research/E13_LAYERS.md#b-真人同句结果)已完成离线内容检索，尚未验证合成效果。[E11](docs/live/research/E11_PROSODY.md) 研究相同文字下的语气差别，[CU01](docs/live/research/CU01_PLANNING.md) 研究关闭 TTS 后的操作规划。当前本地双工仍只对话。复现与记录见[实验规范](docs/live/research/EXPERIMENT_PROTOCOL.md)。
+**[两个研究方向](docs/live/research/EXPERIMENT_PLAN.md)** 分别探索自然语音对话和全本地电脑操作。[E12 三模型表征对齐](docs/live/research/E12_ALIGNMENT.md)和 [E13 多人同句复核](docs/live/research/E13_LAYERS.md#b-真人同句结果)已完成离线内容检索，尚未验证合成效果。[E11](docs/live/research/E11_PROSODY.md) 研究相同文字下的语气差别，[CU01](docs/live/research/CU01_PLANNING.md) 研究关闭 TTS 后的操作规划。当前本地双工仍只对话。复现与记录见[实验规范](docs/live/research/EXPERIMENT_PROTOCOL.md)。
 
 **本机部署目标**是在 8 GB 显卡上保留回答质量，让软件首音 P50 ≤700 ms、P95 ≤1 秒，主动打断停声 P95 ≤200 ms，新增显存 ≤5 GiB、进程树工作集 ≤10 GiB。Qwen4-35B-A3B 在[上一轮调优](docs/live/engineering/PI_ALL_QWEN_DUPLEX.md)的 13 条合成回放中，软件首音 P50 / P95 为 1,119 / 1,318 ms。接入实验选项后重跑同组样本为 1,185 / 1,726.4 ms，新增整卡显存峰值 5,307 MiB，工作集峰值 12,562 MiB。真实耳机延迟和长对话仍需单独验证。
 

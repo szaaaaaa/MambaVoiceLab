@@ -115,7 +115,7 @@ function createFrames(grab, vision, send, active, {desktop = false} = {}) {
       clearInterval(timer);
       invalidate();
     },
-    async plan(command, cancel, onDelta) {
+    async plan(command, cancel, onDelta, context) {
       if (!enabled) throw new Error("看屏已暂停，请先恢复看屏");
       if (!live()) throw new Error("当前无法读取画面");
       cancel.throwIfAborted();
@@ -136,7 +136,7 @@ function createFrames(grab, vision, send, active, {desktop = false} = {}) {
         const result = desktop
           ? await vision.plan(frame.jpeg, command, signal, (...args) => {
             if (foreground === job && !signal.aborted && live()) onDelta?.(...args);
-          }, frame.state)
+          }, frame.state, ...(context ? [context] : []))
           : await vision.plan(frame.jpeg, command, signal, onDelta);
         check();
         report(frame, result);

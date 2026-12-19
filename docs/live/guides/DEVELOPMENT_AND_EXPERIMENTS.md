@@ -2,6 +2,8 @@
 
 安装与启动见[项目 README](../../../README.md)。Pi CLI 任务会话使用下方的扩展挂载流程。配套 Windows Pi Desktop 的本地双工按需启动独立服务，见[模型文件](../../../models/README.md)、[通信协议](PROTOCOL.md)和[实测记录](../engineering/PI_ALL_QWEN_DUPLEX.md)。
 
+Mamba Voice 版本开发按[产品计划](../product/PRODUCT_PLAN.md#维护规则)记录交付和反馈。研究与产品并行，涉及双方时同步记录各自结论。
+
 先核对[当前通话结构](../engineering/PI_ALL_QWEN_DUPLEX.md#qwen4-当前通话结构)，研究状态以[实验计划](../research/EXPERIMENT_PLAN.md)为准。两条研究线按[实验规范](../research/EXPERIMENT_PROTOCOL.md)完成设计、冻结、运行、复算和取舍。[E02 输入对照](../research/E01_E02.md)提供已完成的参考实验。工程调优单独记录。
 
 ---

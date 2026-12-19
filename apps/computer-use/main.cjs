@@ -54,21 +54,18 @@ function fail(error) {
   }
 }
 async function watchWindow(active) {
-  let previous, checking = false;
+  let initial = true, checking = false;
   async function check() {
     if (!active() || checking) return;
     checking = true;
     try {
       const current = await actions.readState();
       if (!active()) return;
-      if (!previous || !actions.sameState(previous, current)) {
-        if (previous) {
-          if (!controller.executing) controller.takeover();
-          frames.invalidate();
-        }
+      if (controller.observe(current) || initial) {
+        if (!initial) frames.invalidate();
         send({type:"target", text:current.app || (current.desktop ? "Windows 桌面" : "请切换到普通应用窗口")});
+        initial = false;
       }
-      previous = current;
     } catch (e) {
       fail(e);
     } finally {
@@ -191,7 +188,7 @@ async function launch() {
   frames = createFrames(smoke ? () => capture(wc) : actions.grab, vision, send, active, {desktop:!smoke});
   controller = createController({wc, frames, asr, send, active, actions, automatic:!smoke});
   const emergency = smoke || globalShortcut.register(shortcut, () => controller.stop("全局急停，麦克风已关闭。"));
-  for (const name of ["submit","startSpeech","stop","audio","edit"]) {
+  for (const name of ["submit","startSpeech","stop","spokenStop","audio","edit"]) {
     ipcMain.handle("cu:" + name, (event, ...args) => {
       if (!local(event.sender) || event.senderFrame !== sidebar.mainFrame || !active()) return;
       if (name === "edit") return controller.cancel();

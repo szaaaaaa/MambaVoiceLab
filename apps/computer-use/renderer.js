@@ -73,7 +73,7 @@ api.onUpdate(({type,text,ready:online,failed,enabled,ms,seq,decision,row,level,b
     case "shortcut":
       activity.log("全局快捷键被占用，请在本窗口按 Esc 急停。","error");
       emergency = "Esc（仅限本窗口）";
-      el("stop").title = "急停 · " + emergency;
+      el("stop").title = "停止动作，保持监听 · 急停 " + emergency;
       return show("notice", "全局快捷键被占用，请在本窗口按 Esc 急停。");
     case "vision":
       activity.log(enabled ? "已恢复看屏" : "已暂停看屏");
@@ -168,7 +168,12 @@ function stop() {
   show("idle", "已停止");
   send(() => api.stop());
 }
-el("stop").onclick = stop;
+el("stop").onclick = () => {
+  revision++;
+  capture?.reset?.();
+  show("idle", "已停止动作");
+  send(() => api.stopAction());
+};
 window.addEventListener("pagehide", cancelInputs);
 
 function pcm16(samples) {

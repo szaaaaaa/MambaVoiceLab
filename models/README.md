@@ -20,7 +20,7 @@
 - Pi 本地双工的两套 MoE 实验选项沿用上面的识别和下面的合成。两者使用 `models/local-voice/llama-b13171/llama-server.exe`，仅对该子进程将 `models/local-voice/cuda13/` 加入动态库搜索路径。模型文件及固定版本见[实测记录](../docs/live/engineering/PI_ALL_QWEN_DUPLEX.md#8-本地-moe-对照--2026-12-14)。
   - Ling 使用 `models/local-voice/Ling-3.0-tiny-GGUF/Ling-3.0-tiny-Q4_K_M.gguf`。
   - Qwen4 使用 `models/local-voice/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/` 下的 `Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf` 和 `Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf`，两个分片都必须存在。
-  - [Windows 桌面助手](../docs/live/research/CU10_WINDOWS.md)和 [CU09 隔离回归](../docs/live/research/CU09_MVP.md)另需 [mmproj-F16.gguf](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-F16.gguf)，放在 `models/local-voice/Qwen4-35B-A3B-GGUF/`。大小 899283200 字节，SHA-256 为 `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6`。缺少视觉模块时启动失败，不自动下载或切换纯文本。
+  - [Windows 桌面助手](../docs/live/product/CU10_WINDOWS.md)和 [CU09 隔离回归](../docs/live/research/CU09_MVP.md)另需 [mmproj-F16.gguf](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-F16.gguf)，放在 `models/local-voice/Qwen4-35B-A3B-GGUF/`。大小 899283200 字节，SHA-256 为 `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6`。缺少视觉模块时启动失败，不自动下载或切换纯文本。
 - 合成使用 `models/tts/qwen3_trt/trt_manifest.json` 指向的 Qwen3-TTS 12Hz 0.6B CustomVoice 权重及同目录 `engines/` 下的 Talker、Code Predictor 和声码器。引擎与本机环境相关，见[导出脚本](../scripts/export_qwen3_tts_trt.py)。
 
 - **X-ASR INT8**：把 [Sherpa-ONNX 160 ms 中英标点版](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html)解压到 `models/asr/`，保留发布包的目录名。实时调度使用现有 Silero VAD，X-ASR 负责流式转写。

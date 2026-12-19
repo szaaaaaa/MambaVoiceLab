@@ -1,4 +1,5 @@
 const map = require("./map.cjs");
+const {split, launchPrefix, contextual, sameWindow} = require("./session.cjs");
 
 const stopWords = /^(请)?(停|停下|停一下|停止|停止操作|停手|取消|取消操作|别动|暂停|不要动|算了)$/;
 const normalize = text => text.replace(/[\s，。！、,.!]/gu, "");
@@ -15,6 +16,7 @@ function describe(p) {
 function createController({wc, frames, asr, send, active, actions = map, automatic = !!actions.describe}) {
   let job, proposal, serial = 0, lastUtterance = 0, speech, queued, decoding = false;
   let executing, entry, recordId = 0;
+  let last, paused, planning, observed, opening;
   const label = actions.describe ?? describe;
   const submitted = source => ({source, at:Date.now(), start:performance.now()});
   function openRecord({source, at, start}) {
@@ -36,13 +38,14 @@ function createController({wc, frames, asr, send, active, actions = map, automat
   }
   function resetJob() {
     job?.abort();
-    job = proposal = speech = queued = executing = null;
+    job = proposal = speech = queued = executing = planning = opening = null;
   }
   function cancel(text = "已取消当前指令。") {
     record("cancelled", {detail:text});
     resetJob();
   }
   function stop(text = "已停止，旧指令已取消。") {
+    last = paused = null;
     cancel(text);
     send({type:"reset", text});
   }
@@ -52,6 +55,8 @@ function createController({wc, frames, asr, send, active, actions = map, automat
     send({type:"takeover", text});
   }
   function spokenStop() {
+    paused = null;
+    if (last) last.repeatable = false;
     if (actions.describe) takeover("已取消，等待新指令。");
     else stop();
   }
@@ -65,6 +70,130 @@ function createController({wc, frames, asr, send, active, actions = map, automat
   }
   function live(signal) {
     return !signal.aborted && active();
+  }
+  function observe(current) {
+    const previous = observed;
+    observed = current;
+    if (!previous || actions.sameState(previous,current)) return false;
+    if (!executing && !opening) takeover();
+    return true;
+  }
+  // Start only an explicitly named application while listening. The remainder
+  // is never sent until the final transcript and the real new window agree.
+  function anticipate(turn, text) {
+    if (!automatic || turn.imported || turn.interrupted || turn.early || turn.submitted) return;
+    const plan = launchPrefix(text, actions.autoPlan);
+    if (!plan) return;
+    const {signal} = turn;
+    const start = performance.now();
+    opening = signal;
+    turn.early = (async () => {
+      const state = await turn.onset;
+      signal.throwIfAborted();
+      if (!state || turn.interrupted) return;
+      const after = await actions.execute(wc,plan,signal,{...state,automatic:true}, message=>{
+        turn.dispatched = message;
+        if (live(signal)) send({type:"log",text:message+" · 正在听后续指令"});
+      });
+      if (!live(signal)) return;
+      observed = after.state;
+      last = {state:after.state,plan};
+      return {plan,after,ms:performance.now()-start};
+    })().catch(error=>({error})).finally(()=>{ if (opening === signal) opening = null; });
+  }
+  async function desktopCommand(text, signal, turn) {
+    const early = await turn.early;
+    if (!live(signal)) return;
+    if (turn.dispatched) record("planning",{dispatched:turn.dispatched});
+    if (early?.error && turn.dispatched) throw early.error;
+    let state = await (turn.bound ?? actions.readState(wc));
+    if (!live(signal)) return;
+    if (!state) throw Error("无法读取指令提交时的目标窗口");
+    if (early?.after) {
+      state = early.after.state;
+      record("planning",{earlyMs:early.ms, dispatched:early.after.message});
+    } else if (turn.onset) {
+      const onset = await turn.onset;
+      if (!live(signal)) return;
+      if (!onset || !actions.sameState(onset,state)) return takeover();
+    }
+    const steps = split(text, actions.autoPlan);
+    const follow = /^(?:请)?(?:继续|接着)[。！!]*$/.test(text);
+    if (early?.after) {
+      if (actions.autoPlan(steps[0])?.target !== early.plan.target) {
+        return takeover("转写已修订，已打开的窗口保留，后续操作已停止。");
+      }
+      steps.shift();
+    }
+    if (paused && follow) {
+      if (!sameWindow(paused.state,state)) return takeover("请先回到刚才的窗口再说继续。");
+      steps.splice(0,steps.length,...paused.steps);
+    }
+    paused = null;
+    let message = early?.after?.message;
+    for (const [index,part] of steps.entries()) {
+      if (!live(signal)) return;
+      const direct = contextual(part,state,last,actions.autoPlan) ?? actions.autoPlan(part);
+      if (!direct) send({type:"clear",text:"正在读取当前画面…"});
+      planning = {state, steps:steps.slice(index)};
+      const context = sameWindow(last?.state,state) ? last.context : undefined;
+      const result = direct ? {plan:direct,state} : await frames.plan(part,signal,(delta,type)=>{
+        if (live(signal)) send({type:type === "answer" ? "answer" : "delta",text:delta});
+      }, context);
+      if (!live(signal)) return;
+      const {plan, firstMs} = result;
+      if (Number.isFinite(firstMs)) entry.row.firstMs = firstMs;
+      if (plan.decision !== "execute") {
+        const detail = plan.decision === "answer" ? plan.text :
+          plan.decision === "ignore" ? "未要求操作。" : "请指定一个操作和明确的目标。";
+        if (plan.decision === "answer") last = {state,plan,context:part};
+        record(plan.decision === "answer" ? "answered" : "skipped",{detail});
+        resetJob();
+        return send({type:"result",decision:plan.decision,text:detail});
+      }
+      if (plan.action === "stop") return spokenStop();
+      if (!actions.validPlan(plan)) throw Error("非法操作已拒绝");
+      const current = await actions.readState(wc);
+      if (!live(signal)) return;
+      if (!actions.sameState(state,result.state) || !actions.sameState(state,current)) return takeover();
+      if (!actions.sameInput(state,current)) {
+        paused = planning;
+        return takeover("已让出控制。说“继续”会按当前画面重新规划。");
+      }
+      const target = {...result.state,automatic:true};
+      if (result.preview) target.preview = result.preview;
+      if (plan.action === "calculate" && /改成|改为|换成|应该是/.test(part) && sameWindow(last?.state,state)) {
+        target.replaceResult = last.display;
+      }
+      const action = label(plan,state);
+      const prefix = entry.row.dispatched ? entry.row.dispatched+" → " : "";
+      record("executing",{action});
+      send({type:"clear",text:"正在执行 · "+action});
+      executing = signal;
+      const after = await actions.execute(wc,plan,signal,target,dispatched=>{
+        if (live(signal)) record("executing",{dispatched:prefix+dispatched});
+      });
+      if (!live(signal)) return;
+      executing = planning = null;
+      message = after.message;
+      state = after.state ?? state;
+      observed = state;
+      last = plan.action === "close" ? null : {state,plan,display:after.display,
+        context:plan.action === "type" ? undefined : part.slice(0,180),
+        repeatable:plan.action === "scroll" || (plan.action === "key" && ["zoom_in","zoom_out","next_tab","prev_tab"].includes(plan.value))};
+      if (index + 1 < steps.length) {
+        record("planning");
+        const next = await actions.readState(wc);
+        if (!live(signal)) return;
+        if (!actions.sameInput(state,next)) {
+          paused = {state,steps:steps.slice(index+1)};
+          return takeover("已暂停。回到目标窗口后说“继续”。");
+        }
+      }
+    }
+    record("sent",{detail:message});
+    resetJob();
+    send({type:"result",text:message});
   }
   async function commit(candidate, signal) {
     if (!live(signal)) return;
@@ -111,18 +240,11 @@ function createController({wc, frames, asr, send, active, actions = map, automat
     }
     if (!key || text.length > 180) throw new Error("请说一条简短的操作指令");
     if (automatic && turn.interrupted) return spokenStop();
+    if (automatic) return desktopCommand(text,signal,turn);
     const started = performance.now();
-    const direct = automatic ? actions.autoPlan(text) : actions.direct?.(text);
-    const bound = automatic ? await (turn.bound ?? actions.readState(wc)) : null;
-    if (!live(signal)) return;
-    if (automatic && !bound) throw Error("无法读取指令提交时的目标窗口");
-    if (turn.onset) {
-      const onset = await turn.onset;
-      if (!live(signal)) return;
-      if (!onset || !actions.sameState(onset, bound)) return takeover();
-    }
+    const direct = actions.direct?.(text);
     if (!direct) send({type:"clear", text:"正在读取当前画面…"});
-    const result = direct ? {plan:direct, state:bound ?? await actions.readState(wc)} :
+    const result = direct ? {plan:direct, state:await actions.readState(wc)} :
       await frames.plan(text, signal, (delta, type) => {
         if (live(signal)) send({type:type === "answer" ? "answer" : "delta", text:delta});
       });
@@ -141,11 +263,6 @@ function createController({wc, frames, asr, send, active, actions = map, automat
     const current = await actions.readState(wc);
     if (!live(signal)) return;
     const target = result.preview ? {...state, preview:result.preview} : state;
-    if (automatic) {
-      if (!actions.sameState(bound, state) || !actions.sameState(state, current)) return takeover();
-      if (!actions.sameInput(bound, current)) return takeover("指令提交后检测到新的输入或焦点变化，已取消本次操作。");
-      return commit({plan, state:{...target, automatic:true}}, signal);
-    }
     // Only the isolated regression and read-only desktop checks use proposals.
     if (!actions.sameState(state, current)) throw new Error("画面已变化，请重新下达指令");
     proposal = {id:++serial, plan, state:target};
@@ -194,14 +311,14 @@ function createController({wc, frames, asr, send, active, actions = map, automat
               if (turn.candidate) record("cancelled", {detail:"已收到停止口令。"});
               turn.candidate = null;
               turn.interrupted = true;
-            }
+            } else anticipate(turn,text);
           }
         } catch (e) { report(e, signal); }
       }
     } finally { decoding = false; }
   }
   return {
-    stop, cancel, startSpeech, takeover,
+    stop, cancel, startSpeech, takeover, observe, spokenStop,
     get executing() { return !!executing; },
     audio(pcm, final, id, imported = false) {
       if (!Buffer.isBuffer(pcm) || !pcm.length || pcm.length % 2 || pcm.length > 320000 ||

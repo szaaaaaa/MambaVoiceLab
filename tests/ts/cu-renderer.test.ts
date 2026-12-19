@@ -35,7 +35,7 @@ function sidebar() {
   })] as const));
   const stop = vi.fn(), submit = vi.fn(), edit = vi.fn(), menu = vi.fn(), resize = vi.fn(), startSpeech = vi.fn();
   const restart = vi.fn(async () => {});
-  const track = { stop: vi.fn() };
+  const track = { stop: vi.fn() }, stopAction = vi.fn();
   const getUserMedia = vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }));
   const sendAudio = vi.fn((_pcm: ArrayBuffer, _final: boolean, _id: number, _imported?: boolean) => {});
   const decode = vi.fn(async () => ({
@@ -61,7 +61,7 @@ function sidebar() {
     document: { createElement: () => new Entry(), activeElement: elements.command,
       getElementById: (id: string) => elements[id] ?? elements.records!.children.find((child: Entry) => child.id === id) },
     window: { addEventListener: (key: string, fn: (event: object) => void) => keys.set(key, fn), cu: {
-      stop, edit, menu, resize, submit, restart, sendAudio, startSpeech,
+      stop, stopAction, edit, menu, resize, submit, restart, sendAudio, startSpeech,
       onUpdate: (fn: typeof update) => { update = fn; },
     } },
     ResizeObserver: class {
@@ -95,7 +95,7 @@ function sidebar() {
     elements.form!.onsubmit({ preventDefault });
     expect(preventDefault).toHaveBeenCalledOnce();
   }
-  return { elements, getUserMedia, toggle: elements.mic!.onclick, track, feed, update, sendAudio, stop,
+  return { elements, getUserMedia, toggle: elements.mic!.onclick, track, feed, update, sendAudio, stop, stopAction,
     restart, decode, upload, edit, menu, resize, submit, startSpeech, type, enter, keys };
 }
 
@@ -252,7 +252,7 @@ describe("Mamba Voice desktop", () => {
   });
 
   it("keeps the command editable without showing a confirmation or a captured frame", () => {
-    const { update, elements, type, enter, stop } = sidebar();
+    const { update, elements, type, enter, stop, stopAction } = sidebar();
     type("点击搜索框");
     enter();
     update({ type: "plan", id: 1, preview: "data:image/jpeg;base64,/9j/2Q==" });
@@ -261,7 +261,8 @@ describe("Mamba Voice desktop", () => {
     expect(elements.preview).toBeUndefined();
     expect(elements.stop!.hidden).toBe(false);
     elements.stop!.onclick();
-    expect(stop).toHaveBeenCalledOnce();
+    expect(stopAction).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it("drops buffered speech and stale approvals on manual takeover without closing the microphone", async () => {
@@ -363,23 +364,25 @@ describe("Computer Use microphone", () => {
     expect(new Int16Array(sendAudio.mock.calls[3]![0])[0]).toBe(32767);
   });
 
-  it("bounds continuous audio below the 10 second ASR limit and discards input after stop", async () => {
-    const { feed, toggle, sendAudio, elements, track, stop } = sidebar();
+  it("bounds audio below 10 seconds and drops the interrupted segment while continuing to listen", async () => {
+    const { feed, toggle, sendAudio, elements, track, stopAction, startSpeech } = sidebar();
     await toggle();
     feed(310, 0.1);
     elements.stop!.onclick();
     feed(30, 0);
-    expect(track.stop).toHaveBeenCalledOnce();
-    expect(stop).toHaveBeenCalledOnce();
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(stopAction).toHaveBeenCalledOnce();
     expect(sendAudio).toHaveBeenCalledTimes(12);
     expect(sendAudio.mock.calls.at(-1)![0].byteLength).toBe(300 * 1024);
     expect(sendAudio.mock.calls.at(-1)!.slice(1)).toEqual([true, 1]);
+    feed(5, 0.1);
+    expect(startSpeech).toHaveBeenLastCalledWith(3);
   });
 
   it("releases a microphone granted after stop and reports permission errors", async () => {
     const { toggle, elements, track, getUserMedia } = sidebar();
     const pending = toggle();
-    elements.stop!.onclick();
+    await toggle();
     await pending;
     expect(track.stop).toHaveBeenCalledOnce();
     getUserMedia.mockRejectedValueOnce(new Error("拒绝访问"));

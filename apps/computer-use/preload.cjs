@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("cu", {
   startSpeech: id => ipcRenderer.invoke("cu:startSpeech", id),
   submit: text => ipcRenderer.invoke("cu:submit", text),
   stop: () => ipcRenderer.invoke("cu:stop"),
+  stopAction: () => ipcRenderer.invoke("cu:spokenStop"),
   edit: () => ipcRenderer.invoke("cu:edit"),
   menu: () => ipcRenderer.invoke("cu:menu"),
   resize: height => ipcRenderer.send("cu:resize", height),

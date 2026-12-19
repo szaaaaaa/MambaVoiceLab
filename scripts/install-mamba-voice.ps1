@@ -23,7 +23,7 @@ $files = @(
 )
 foreach ($name in "main.cjs","preload.cjs","index.html","renderer.js","activity.js","audio.js","style.css",
     "controller.cjs","frames.cjs","asr.cjs","asr.py","vision.cjs","map.cjs","smoke.cjs",
-    "desktop.cjs","windows.cjs","windows.py","tools.cjs") {
+    "desktop.cjs","windows.cjs","windows.py","tools.cjs","session.cjs","CalculatorDisplay.cs") {
   $files += "apps\computer-use\$name"
 }
 foreach ($file in $files + @("node_modules\electron\dist\electron.exe", ".venv\Scripts\python.exe")) {

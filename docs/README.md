@@ -2,8 +2,9 @@
 
 ## 当前工作
 
+- 查看 [Mamba Voice 产品计划](live/product/PRODUCT_PLAN.md)，核对 Windows 版本、实机验收、交付与用户反馈。
 - 使用 Pi 语音功能，见[项目 README](../README.md)和[模型目录](../models/README.md)。
-- 查看[自然语音对话与本地电脑操作的实验计划](live/research/EXPERIMENT_PLAN.md)，了解两条线各自的进度、对照和下一步。开跑前核对[实验规范与记录模板](live/research/EXPERIMENT_PROTOCOL.md)。
+- 查看[自然语音对话与本地电脑操作的实验计划](live/research/EXPERIMENT_PLAN.md)，了解两个研究方向各自的进度、对照和下一步。开跑前核对[实验规范与记录模板](live/research/EXPERIMENT_PROTOCOL.md)。
 - 查找研究记录、工程实测、开发指南和评测规范，见[现行文档分类索引](live/README.md)。
 
 ## 历史实测与设计
